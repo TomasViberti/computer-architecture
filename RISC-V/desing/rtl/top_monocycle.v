@@ -28,6 +28,9 @@ Ejecucion:
   solo ciclo (lo hara la Debug Unit).
 - La memoria de programa solo acepta escrituras con el procesador
   detenido (i_enable = 0 o en HALT).
+- Una instruccion ilegal (opcode, funct3 o funct7 que no corresponden a
+  una instruccion implementada) se ignora: se comporta como un nop y
+  el PC avanza a PC + 4 (ver control_unit).
 ----------------------------------------------------------------------*/
 
 module top_monocycle
@@ -82,6 +85,7 @@ wire [4 : 0]  rd       = instr[11 : 7];
 wire [2 : 0]  funct3   = instr[14 : 12];
 wire [4 : 0]  rs1      = instr[19 : 15];
 wire [4 : 0]  rs2      = instr[24 : 20];
+wire [6 : 0]  funct7   = instr[31 : 25];
 wire          funct7_5 = instr[30];
 
 // Control
@@ -136,6 +140,8 @@ instr_mem #(
 
 control_unit u_control_unit (
     .i_opcode       (opcode     ),
+    .i_funct3       (funct3     ),
+    .i_funct7       (funct7     ),
     .o_reg_write    (reg_write  ),
     .o_alu_src      (alu_src    ),
     .o_alu_op       (alu_op     ),

@@ -13,7 +13,9 @@ El modelo reproduce el comportamiento del diseno:
   - memoria de datos little-endian; acceso desalineado = alineado hacia abajo;
   - dato fuera de rango: no escribe, lee 0 y marca ERROR_DMEM;
   - instruccion fuera de rango o sin programa: devuelve HALT (marca ERROR_IMEM si es fuera de rango);
-  - opcode desconocido: se comporta como nop;  x0 vale siempre 0.
+  - instruccion ilegal (opcode desconocido, o funct3 / funct7 que no corresponden a una
+    instruccion implementada): se ignora, es un nop. El PC avanza +4 y cuenta como ciclo;
+  - x0 vale siempre 0.
 """
 import argparse
 import os
@@ -32,6 +34,27 @@ def s32(v):
 def sext(v, bits):
     v &= (1 << bits) - 1
     return v - (1 << bits) if v >> (bits - 1) else v
+
+
+def es_legal(op, f3, f7):
+    """True si (opcode, funct3, funct7) es una instruccion implementada (o HALT)."""
+    if op == 0x33:                       # tipo R
+        return f7 == 0 or (f7 == 0x20 and f3 in (0, 5))
+    if op == 0x13:                       # tipo I aritmetico (los desplazamientos usan funct7)
+        if f3 == 1:
+            return f7 == 0
+        if f3 == 5:
+            return f7 in (0, 0x20)
+        return True
+    if op == 0x03:                       # lb lh lw lbu lhu
+        return f3 in (0, 1, 2, 4, 5)
+    if op == 0x23:                       # sb sh sw
+        return f3 in (0, 1, 2)
+    if op == 0x63:                       # solo beq y bne
+        return f3 in (0, 1)
+    if op == 0x67:                       # jalr
+        return f3 == 0
+    return op in (0x37, 0x6F, 0x0B)      # lui, jal, halt
 
 
 class Cpu:
@@ -117,6 +140,10 @@ class Cpu:
         imm_i = sext(ins >> 20, 12)
         if op == 0x0B:
             return False
+        if not es_legal(op, f3, ins >> 25):      # ilegal: nop (el PC avanza, cuenta ciclo)
+            self.pc = sig
+            self.ciclos += 1
+            return True
         if op == 0x33:
             esc = self._alu(f3, b30 and f3 in (0, 5), a, b)
         elif op == 0x13:
