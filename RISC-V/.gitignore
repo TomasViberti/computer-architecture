@@ -5,6 +5,7 @@
 # --- Resultados de nuestros scripts de simulacion ----------------------------
 sim_results/
 scripts/sim_results/
+rand_results/
 
 # --- Vivado: carpetas generadas ----------------------------------------------
 *.cache/
