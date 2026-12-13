@@ -240,7 +240,7 @@ def leer_fuente(ruta):
 def main():
     ap = argparse.ArgumentParser(description="Ensamblador RV32I -> lineas prog[n] para el testbench")
     ap.add_argument("-i", "--entrada", default="program.txt")
-    ap.add_argument("-o", "--salida", default="machine_code.txt")
+    ap.add_argument("-o", "--salida", default="outputs/machine_code.txt")
     ap.add_argument("--profundidad", type=int, default=256, help="palabras de la memoria de programa (256)")
     a = ap.parse_args()
     try:
