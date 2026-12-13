@@ -1,0 +1,108 @@
+# Programa de estres del pipeline: caminos erroneos, saltos seguidos, cadenas de loads,
+# bucle con load-use, escrituras parciales y cadena de operaciones de la ALU.
+
+addi x15, x0, 512         # base de datos
+addi x14, x0, 700         # direccion centinela
+addi x30, x0, 111         # valor centinela
+
+# ---- A. Caminos erroneos detras de un salto tomado (ocupan IF e ID)
+beq  x0, x0, +12          # tomado
+halt                      # erroneo: no debe detener el procesador
+sw   x30, 0(x14)          # erroneo: no debe escribir
+addi x1, x0, 1
+beq  x0, x0, +12          # tomado
+sw   x30, 4(x14)          # erroneo
+halt                      # erroneo
+addi x2, x0, 2
+bne  x2, x0, +12          # tomado, con x2 recien calculado
+jal  x29, +100            # erroneo: no debe saltar ni escribir x29
+addi x28, x0, 99          # erroneo
+addi x5, x0, 5
+beq  x1, x1, +12          # tomado
+lw   x27, 0(x15)          # erroneo
+add  x31, x27, x27        # erroneo (depende de un load)
+addi x8, x0, 8
+
+# ---- B. Saltos tomados seguidos (el destino es otro salto)
+jal  x9, +8
+addi x28, x0, 99          # erroneo
+jal  x11, +8
+addi x28, x0, 99          # erroneo
+beq  x0, x0, +8
+addi x28, x0, 99          # erroneo
+addi x16, x0, 16
+
+# ---- C. Cadena de loads (puntero a puntero): load-use seguidos
+addi x1, x0, 516
+sw   x1, 0(x15)
+addi x1, x0, 520
+sw   x1, 4(x15)
+addi x1, x0, 524
+sw   x1, 8(x15)
+addi x1, x0, 77
+sw   x1, 12(x15)
+lw   x1, 0(x15)
+lw   x2, 0(x1)
+lw   x3, 0(x2)
+lw   x4, 0(x3)
+add  x5, x4, x4
+
+# ---- D. Bucle con load-use en cada vuelta
+addi x6, x15, 64
+addi x7, x0, 3
+sw   x7, 0(x6)
+addi x7, x0, 5
+sw   x7, 4(x6)
+addi x7, x0, 7
+sw   x7, 8(x6)
+addi x7, x0, 11
+sw   x7, 12(x6)
+addi x8, x0, 4
+addi x9, x0, 0
+loop1:
+lw   x10, 0(x6)
+add  x9, x9, x10          # load-use
+addi x6, x6, 4
+addi x8, x8, -1
+bne  x8, x0, loop1
+
+# ---- E. Mismo registro cargado dos veces y escrituras parciales
+lw   x1, 0(x15)
+lw   x1, 12(x15)
+add  x2, x1, x1           # debe usar el segundo load
+sb   x2, 17(x15)
+lw   x3, 16(x15)
+sh   x2, 22(x15)
+lhu  x4, 22(x15)
+lh   x5, 22(x15)
+sw   x3, 16(x15)          # el dato sale de un load recien hecho
+lw   x6, 16(x15)
+
+# ---- F. Cadena de operaciones de la ALU, cada una usa la anterior
+addi x1, x0, -7
+sll  x2, x1, x1
+srl  x3, x2, x1
+sra  x4, x2, x1
+slti x5, x4, 5
+sltiu x6, x4, 5
+andi x7, x4, 255
+ori  x8, x7, 0x700
+xori x9, x8, 0x555
+lui  x10, 0xABCDE
+addi x10, x10, 291
+xor  x11, x10, x9
+sub  x12, x11, x10
+
+# ---- G. Llamada y retorno
+jal  x1, +16
+addi x20, x20, 1
+beq  x0, x0, +16
+addi x28, x0, 99          # no se ejecuta
+addi x21, x0, 7           # funcion
+jalr x0, 0(x1)            # retorno
+addi x22, x0, 22
+
+# ---- H. Un store que usa el load anterior, y despues el HALT
+lw   x2, 0(x15)
+sw   x2, 20(x15)
+halt

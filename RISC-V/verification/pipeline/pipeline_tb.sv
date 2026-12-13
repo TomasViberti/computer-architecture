@@ -15,10 +15,6 @@
 //
 // CICLOS = instrucciones retiradas (pulsos de o_retire, sin el HALT): debe dar lo mismo que el
 // modelo. CICLOS_RELOJ = ciclos de reloj con i_enable = 1 hasta que sube o_halt.
-//
-// Archivos a incluir en la simulacion: todo pipeline/ (pipeline.v y sus modulos), pc.v,
-// instr_mem.v, control_unit.v, alu_control.v, imm_gen.v, alu.v, regfile.v (el de core/, con
-// WRITE_THROUGH) y data_mem.v.
 
 module pipeline_from_file_tb;   // nombre distinto al de los otros testbenches para que no choquen
 
