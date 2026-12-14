@@ -1,8 +1,5 @@
 /* ----------------------------------------------------------------------
-   Debug Unit (protocolo v1, para el pipeline)
-
-   Recibe comandos de la PC por UART, carga el programa, ejecuta el procesador
-   (continuo o paso a paso) y le manda a la PC el estado.
+   Debug Unit
 
    Protocolo
    ---------------------
@@ -18,7 +15,6 @@
      03 STEP  Ejecuta UN ciclo de reloj. El primer STEP de una sesion arranca en PC = 0.
               La sesion termina cuando el HALT llega a WB.
      04 MEM   Manda la memoria de datos.
-     Ningun comando vacia los registros ni la memoria de datos.
 
    FPGA -> PC:
      00  OK (respuesta a LOAD y a RUN)
@@ -28,27 +24,11 @@
      11  estado de un paso (respuesta a STEP).
      12  memoria de datos (respuesta a MEM).
 
-   Paquetes 10 y 11, en este orden (el 11 termina en los latches):
-       1 byte    tipo
-       1 byte    banderas: bit 0 = el HALT llego a WB, bit 1 = ERROR_IMEM, bit 2 = ERROR_DMEM
-       4 bytes   PC (de la instruccion en WB; en el HALT, el PC del HALT)
-       4 bytes   CICLOS: instrucciones retiradas (sin el HALT)
-       4 bytes   CICLOS_RELOJ: ciclos de reloj con el procesador habilitado
-     128 bytes   registros x0 a x31
-      72 bytes   latches (NLAT palabras): IF/ID, ID/EX, EX/MEM y MEM/WB (formato en pipeline.v)
-       2 bytes   (solo el 10) cantidad de palabras de memoria de datos
-       4*N bytes (solo el 10) memoria de datos, palabra 0 primero
-   Paquete 12: tipo, 2 bytes con la cantidad de palabras y la memoria de datos.
-
    Orden al llegar el HALT: se congela el procesador (enable = 0), se manda el estado
    y recien al terminar se lo resetea. Entre pasos queda congelado, fuera de reset.
 
    Mientras corre un RUN la Debug Unit no atiende comandos. Si el programa no
    termina nunca, se corta con el reset de la placa.
-
-   Errores: despues de un error se descarta todo lo que llegue hasta que la linea
-   queda TIMEOUT_MS en silencio. Si en medio de un LOAD dejan de llegar bytes durante
-   TIMEOUT_MS, el comando se abandona (sin respuesta).
 ---------------------------------------------------------------------- */
 
 module debug_unit

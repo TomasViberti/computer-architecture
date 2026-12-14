@@ -1,38 +1,30 @@
 /* Etapa IF (Instruction Fetch)
 ----------------------------------------------------------------------
-Contiene el PC, la memoria de programa, el sumador PC + 4 y el registro
-de pipeline IF/ID (el registro de salida de la etapa).
+Busca la instrucción. Contiene el PC, la memoria de programa, el sumador
+PC + 4 y el registro IF/ID.
 
-    PC -> instr_mem -> | IF/ID |
-     ^                    pc, pc+4, instr, valid, imem_err
-     |
-    mux: i_redirect ? i_redirect_pc : PC + 4
+El próximo PC es PC + 4, o i_redirect_pc si EX informa un salto.
 
-Señales de control (las genera la hazard_unit y la etapa EX):
-----------------------------------------------------------------------
-| Señal         | Efecto
-| i_enable      | 0 = congela TODO (PC e IF/ID). Gana sobre las demas.
-| i_stall       | 1 = el PC y el IF/ID mantienen su valor (stall por load-use,
-|               |     o frenado de la busqueda por HALT).
-| i_flush       | 1 = el IF/ID pasa a ser una burbuja (se descarta lo que
-|               |     se esta buscando).
-| i_redirect    | 1 = el proximo PC es i_redirect_pc (salto tomado, jal, jalr).
-|               |     Gana sobre i_stall: el PC siempre acepta el salto.
-----------------------------------------------------------------------
-Prioridad en el registro IF/ID: reset > enable > flush > stall > carga.
+Señales de control (las genera la hazard_unit y la etapa EX)
+- i_enable:   0 = congela el PC y IF/ID. Gana sobre las demás.
+- i_stall:    1 = el PC y IF/ID mantienen su valor (load-use o HALT).
+- i_flush:    1 = IF/ID pasa a ser una burbuja (se descarta lo que se buscó).
+- i_redirect: 1 = el próximo PC es i_redirect_pc (branch tomado, jal o jalr).
+              Gana sobre i_stall: un salto siempre se acepta.
+Prioridad en IF/ID: reset > i_enable > i_flush > i_stall > carga normal.
 
-Burbuja: instruccion NOP (addi x0, x0, 0) con valid = 0. Es un nop real,
-asi las etapas siguientes no necesitan tratarla distinto; valid sirve solo
-para contar instrucciones retiradas y para los errores.
+Burbuja: un nop (addi x0, x0, 0) con valid = 0. Las etapas siguientes la
+tratan como cualquier instrucción; valid solo sirve para contar
+instrucciones y para no informar errores de instrucciones descartadas.
 
-Direccion fuera de rango: instr_mem devuelve HALT y activa el error. El
-error viaja en o_ifid_imem_err junto con su instruccion, y solo cuenta si
-esa instruccion llega a WB (una busqueda descartada no genera error).
+PC fuera de la memoria: instr_mem devuelve HALT y marca el error. El error
+viaja con su instrucción (o_ifid_imem_err) y solo se informa si esa
+instrucción llega a WB.
 
-o_fetch_pc: PC que se esta buscando en este ciclo (solo para debug).
-
-i_halted: habilita la escritura de la memoria de programa. Lo calcula el
-modulo pipeline: 1 cuando el procesador esta detenido (enable = 0 o fin).
+Otras señales
+- o_fetch_pc: PC que se está buscando en este ciclo (solo para debug).
+- i_halted: permite escribir la memoria de programa. Lo calcula el módulo
+  pipeline: vale 1 con el procesador detenido.
 ----------------------------------------------------------------------*/
 
 module if_stage
@@ -70,8 +62,6 @@ localparam [31 : 0] NOP = 32'h00000013;     // addi x0, x0, 0
 
 // ---------------- PC ----------------
 
-// keep: PC + 4 se calcula aparte y el mux de i_redirect queda despues del
-// sumador (si no, la sintesis lo mete antes y alarga el camino critico)
 wire [31 : 0] pc_current;
 (* keep = "true" *) wire [31 : 0] pc_plus4 = pc_current + 32'd4;
 wire [31 : 0] pc_next  = i_redirect ? i_redirect_pc : pc_plus4;

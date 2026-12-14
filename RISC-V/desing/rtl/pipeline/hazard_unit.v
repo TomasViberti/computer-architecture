@@ -1,14 +1,17 @@
 /* Unidad de riesgos (hazards)
 ----------------------------------------------------------------------
-Genera las senales de control de stall y flush del pipeline:
+Genera las señales que frenan (stall) o descartan (flush) instrucciones
+en el pipeline. Hay tres casos:
 
-  Load-use  : si la instruccion en EX es un load y la de ID usa su rd,
-              se frena IF e IF/ID un ciclo y se mete una burbuja en ID/EX.
-  Branch/jump: si EX redirige el PC, se descartan IF/IF-ID y ID/EX.
-  HALT      : con el HALT en ID se deja de buscar instrucciones (PC
-              congelado, IF/ID en burbuja). Queda retenido hasta el reset.
-              Un redirect de EX en el mismo ciclo cancela el HALT (era
-              de un camino erroneo).
+- Load-use: la instrucción de EX es un load y la de ID necesita su
+  resultado. Se frena un ciclo: IF e IF/ID se quedan como están y
+  ID/EX recibe una burbuja.
+- Salto: EX informa que cambia el PC (branch tomado, jal o jalr). Se
+  descartan las dos instrucciones que se buscaron de más: IF/ID e ID/EX.
+- HALT: cuando el HALT está en ID se deja de buscar instrucciones. Esto
+  se mantiene hasta el reset del procesador.
+  Excepción: si en ese mismo ciclo EX informa un salto, el HALT era de un
+  camino equivocado y se descarta.
 ----------------------------------------------------------------------*/
 
 module hazard_unit

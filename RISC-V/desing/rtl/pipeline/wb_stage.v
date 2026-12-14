@@ -1,17 +1,21 @@
-/* Etapa WB
+/* Etapa WB (Write Back)
 ----------------------------------------------------------------------
-Ultima etapa: elige el dato a escribir en el banco de registros y
-entrega al exterior el estado de la instruccion que se retira.
+Última etapa. Elige el dato que se escribe en el banco de registros e
+informa el estado de la instrucción que sale del pipeline.
 
-  - o_wb_data: dato de memoria (load) o resultado de ALU / PC+4.
-    Va al regfile (ID) y al forwarding de EX.
-  - o_wb_halt sube cuando el HALT llega a WB (pipeline vaciado) y queda
-    en 1 hasta el reset. o_wb_halt_pc es el PC de ese HALT.
-  - o_wb_retire: la instruccion de WB sale del pipeline en este flanco.
-    No cuenta el HALT ni las burbujas; sirve para el contador de la
-    Debug Unit.
-  - Los errores de imem/dmem solo se informan si la instruccion es
-    valida, es decir, si realmente llego a WB.
+Dato a escribir
+- o_wb_data: el dato leído de memoria (load) o, en el resto, el result de
+  EX (resultado de la ALU, o PC + 4 en jal / jalr).
+  Va al banco de registros (en ID) y al forwarding de EX.
+
+Estado
+- o_wb_halt: sube cuando el HALT llega a WB y queda en 1 hasta el reset.
+  En ese momento las instrucciones anteriores ya escribieron sus resultados.
+- o_wb_halt_pc: PC de ese HALT (antes, el PC de la instrucción que está en WB).
+- o_wb_retire: pulso cuando una instrucción sale del pipeline. No cuenta
+  burbujas ni el HALT. La Debug Unit lo usa para contar instrucciones.
+- Errores de memoria de programa y de datos: solo se informan si la
+  instrucción es válida, es decir, si realmente llegó a WB.
 ----------------------------------------------------------------------*/
 
 module wb_stage

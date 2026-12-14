@@ -1,13 +1,14 @@
-/* Etapa MEM
+/* Etapa MEM (acceso a memoria)
 ----------------------------------------------------------------------
-Accede a la memoria de datos con lo que viene de EX/MEM (la direccion es
-el resultado de la ALU) y registra la salida en MEM/WB.
+Lee o escribe la memoria de datos (data_mem) y guarda el resultado en
+MEM/WB. La dirección es el result que viene de EX/MEM.
 
-  - Lectura combinacional y escritura sincronica (data_mem).
-  - Las escrituras se bloquean con i_enable (modo paso a paso).
-  - Un acceso fuera de rango se informa en o_memwb_dmem_err, que viaja
-    con su instruccion hasta WB.
-  - MEM/WB: reset asincronico, i_enable congela el registro.
+- La lectura es combinacional y la escritura sincrónica.
+- La escritura solo ocurre con i_enable = 1, para que una instrucción
+  detenida en el paso a paso no repita su efecto.
+- Un acceso fuera de rango no se realiza y se marca en o_memwb_dmem_err,
+  que viaja con su instrucción hasta WB.
+- i_enable = 0 congela MEM/WB.
 ----------------------------------------------------------------------*/
 
 module mem_stage #(

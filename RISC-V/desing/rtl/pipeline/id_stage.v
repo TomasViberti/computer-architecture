@@ -1,29 +1,26 @@
 /* Etapa ID (Instruction Decode)
 ----------------------------------------------------------------------
-Contiene la unidad de control, el decodificador de la ALU, el generador
-de inmediatos, el banco de registros y el registro de pipeline ID/EX.
+Decodifica la instrucción y la guarda en el registro ID/EX. Contiene la
+unidad de control, el decodificador de la ALU, el generador de inmediatos
+y el banco de registros.
 
-Señales de control:
-----------------------------------------------------------------------
-| Señal      | Efecto
-| i_enable   | 0 = congela el ID/EX. Gana sobre las demas.
-| i_bubble   | 1 = entra una burbuja. La instruccion que esta en ID no se pierde: 
-|            |     el IF/ID la mantiene (i_stall de if_stage) y se vuelve a decodificar en el ciclo siguiente.
-| i_flush    | 1 = la instruccion que esta en ID se descarta (salto tomado).
-----------------------------------------------------------------------
-Prioridad en el registro ID/EX: reset > enable > (flush o bubble) > carga.
+Señales de control
+- i_enable: 0 = congela ID/EX. Gana sobre las demás.
+- i_bubble: 1 = a EX entra una burbuja. La instrucción de ID no se pierde:
+            IF/ID la mantiene y se decodifica de nuevo en el ciclo siguiente.
+- i_flush:  1 = se descarta la instrucción de ID (salto tomado).
+Prioridad en ID/EX: reset > i_enable > (i_flush o i_bubble) > carga normal.
 
-Importante: el frenado de la busqueda por HALT NO usa i_bubble. El HALT
-tiene que pasar a EX para recorrer el pipeline hasta WB.
+El HALT no usa i_bubble: tiene que pasar a EX para llegar hasta WB.
 
-Salidas hacia la hazard_unit:
-- o_id_rs1 / o_id_rs2: numeros de registro fuente.
-- o_id_uses_rs1 / o_id_uses_rs2: 1 si la instruccion realmente usa ese
-  registro (en lui, jal, HALT e ilegales esos bits no son registros, y asi
-  no se genera un stall falso).
-- o_id_halt: la instruccion en ID es un HALT valido.
+Salidas hacia la hazard_unit
+- o_id_rs1 / o_id_rs2: números de los registros fuente.
+- o_id_uses_rs1 / o_id_uses_rs2: 1 si la instrucción realmente lee ese
+  registro. En lui, jal, HALT e ilegales esos bits no son registros; sin
+  esta señal se frenaría de más.
+- o_id_halt: la instrucción de ID es un HALT válido.
 
-Escritura (desde WB): i_wb_reg_write se bloquea con i_enable.
+Escritura en el banco de registros (desde WB): se bloquea con i_enable = 0.
 ----------------------------------------------------------------------*/
 
 module id_stage

@@ -1,17 +1,20 @@
 /* Pipeline RISC-V (RV32I) de 5 etapas
 ----------------------------------------------------------------------
-    IF -> | IF/ID | -> ID -> | ID/EX | -> EX -> | EX/MEM | -> MEM -> | MEM/WB | -> WB
-                              ^                       |                   |
-                forwarding_unit (EX/MEM y MEM/WB -> EX)          hazard_unit
+Este módulo solo conecta las etapas. Cada una tiene su propio registro de
+salida.
 
-Mismos puertos que el top del monociclo, mas o_retire. Cada etapa tiene su
-registro de salida; este modulo solo las conecta.
+Salidas de estado
+- o_halt:   sube cuando el HALT llega a WB y queda en 1 hasta el reset.
+- o_pc:     PC de la instrucción que está en WB; al llegar el HALT, el PC del
+            HALT.
+- o_retire: pulso por cada instrucción que sale del pipeline (sin el HALT).
+- o_imem_addr_error / o_dmem_addr_error: errores de memoria. Salen de WB, así
+  que solo cuentan si la instrucción llega hasta ahí.
 
-  o_halt  : sube cuando el HALT llega a WB y queda en 1 hasta el reset
-  o_pc    : PC del HALT
-  o_retire: pulso por cada instruccion que sale del pipeline (sin el HALT)
-  o_debug_latch_data: una palabra de un latch (sel = latch, word = palabra), para la Debug Unit
-  Los errores de memoria salen de WB: solo cuentan si la instruccion llega.
+Lectura de debug (para la Debug Unit)
+- i_debug_latch_sel / i_debug_latch_word: eligen el latch (0 = IF/ID,
+  1 = ID/EX, 2 = EX/MEM, 3 = MEM/WB) y la palabra dentro de él.
+- o_debug_latch_data: esa palabra. Es combinacional: no cambia el estado.
 ----------------------------------------------------------------------*/
 
 module pipeline

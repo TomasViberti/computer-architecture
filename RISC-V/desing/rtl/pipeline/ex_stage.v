@@ -1,16 +1,18 @@
 /* Etapa EX (Execute)
 ----------------------------------------------------------------------
-Elige los operandos (con forwarding), ejecuta la ALU, decide si hay salto
-y guarda el resultado en el registro EX/MEM.
+Calcula con la ALU, decide si hay salto y guarda el resultado en EX/MEM.
 
-- Forwarding: i_forward_a / i_forward_b (los genera forwarding_unit) eligen
-  el operando: 00 = dato leido en ID, 01 = EX/MEM, 10 = MEM/WB.
-- Salto: o_redirect = 1 si el branch se toma o hay jal / jalr. o_redirect_pc
-  es el destino. La hazard_unit lo usa para descartar IF/ID e ID/EX.
-- EX/MEM: result = resultado de la ALU, o PC + 4 en jal / jalr.
-  o_exmem_mem_to_reg = 1 si el dato a escribir viene de la memoria (load).
-- i_enable = 0 congela el EX/MEM. Esta etapa no recibe flush ni burbuja: la
-  instruccion que esta en EX nunca es del camino equivocado.
+- Forwarding: si el dato que necesita la instrucción todavía no está en el
+  banco de registros, se lo "adelanta". i_forward_a / i_forward_b eligen de
+  dónde sale cada operando:
+      00 = lo leído en ID   01 = EX/MEM   10 = MEM/WB
+- Salto: o_redirect = 1 si se toma un branch o hay jal / jalr, y
+  o_redirect_pc es el destino. Con eso la hazard_unit descarta las dos
+  instrucciones que se buscaron de más.
+- EX/MEM guarda el resultado de la ALU (en jal / jalr, PC + 4) y marca con
+  o_exmem_mem_to_reg si el dato a escribir viene de la memoria (load).
+- i_enable = 0 congela EX/MEM. EX no recibe flush: la instrucción que está
+  acá ya es del camino correcto.
 ----------------------------------------------------------------------*/
 
 module ex_stage

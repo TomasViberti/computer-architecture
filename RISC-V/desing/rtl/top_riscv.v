@@ -20,7 +20,8 @@ localparam DMEM_ADDR_BITS = $clog2(DMEM_DEPTH);
 // ---------------- reset ----------------
 // Se activa en cuanto el switch baja a 0 y se suelta sincronizado con el clock.
 // Al configurarse la FPGA arranca en reset aunque el switch ya este en 1 (valor inicial 00).
-(* ASYNC_REG = "TRUE" *) reg [1 : 0] rst_sync = 2'b00;   // arranca en reset (valor inicial de la FPGA)
+
+(* ASYNC_REG = "TRUE" *) reg [1 : 0] rst_sync = 2'b00;
 always @(posedge clock or negedge i_rst_n) begin
     if (!i_rst_n) rst_sync <= 2'b00;
     else          rst_sync <= {rst_sync[0], 1'b1};

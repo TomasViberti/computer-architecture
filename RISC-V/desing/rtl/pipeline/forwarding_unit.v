@@ -1,15 +1,15 @@
 /* Unidad de forwarding
 ----------------------------------------------------------------------
-Combinacional. Para cada operando de la ALU (rs1 y rs2 de la instruccion
-en EX) elige de donde sale el dato:
+Combinacional. Para cada operando de la ALU (rs1 y rs2 de la instrucción
+que está en EX) elige de dónde sale el dato:
 
-    00 = dato leido en ID (registro ID/EX)
-    01 = resultado que esta en EX/MEM (instruccion anterior)
-    10 = dato que WB esta por escribir (dos instrucciones atras)
+    00 = lo leído en ID (registro ID/EX)
+    01 = el resultado que está en EX/MEM (la instrucción de justo antes)
+    10 = el dato que WB está por escribir (dos instrucciones antes)
 
-Se adelanta solo si la instruccion de EX/MEM o de MEM/WB escribe un registro
-(reg_write = 1) distinto de x0 y coincide con el registro fuente. Si coinciden
-las dos, gana EX/MEM por ser el resultado mas reciente.
+Solo se adelanta si esa instrucción escribe un registro (reg_write = 1), el
+registro no es x0 y es el mismo que lee la instrucción de EX.
+Si coinciden las dos, gana EX/MEM porque es el resultado más reciente.
 ----------------------------------------------------------------------*/
 
 module forwarding_unit
