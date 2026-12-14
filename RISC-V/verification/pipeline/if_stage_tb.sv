@@ -24,6 +24,7 @@ wire [31 : 0] id_pc4;
 wire [31 : 0] id_instr;
 wire          id_valid;
 wire          id_err;
+wire [31 : 0] fetch_pc;
 
 if_stage #(
     .IMEM_DEPTH (DEPTH)
@@ -43,7 +44,8 @@ if_stage #(
     .o_ifid_pc_plus4     (id_pc4      ),
     .o_ifid_instr        (id_instr    ),
     .o_ifid_valid        (id_valid    ),
-    .o_ifid_imem_err     (id_err      )
+    .o_ifid_imem_err     (id_err      ),
+    .o_fetch_pc          (fetch_pc    )
 );
 
 always #5 clock = ~clock;
@@ -93,6 +95,10 @@ task automatic expect_pc(input [31 : 0] e_pc, input string name);
         if (dut.u_pc.o_current_pc !== e_pc) begin
             errors = errors + 1;
             $display("ERROR [%0s]: PC=%h, esperado %h", name, dut.u_pc.o_current_pc, e_pc);
+        end
+        if (fetch_pc !== e_pc) begin
+            errors = errors + 1;
+            $display("ERROR [%0s]: o_fetch_pc=%h, esperado %h", name, fetch_pc, e_pc);
         end
     end
 endtask
@@ -185,8 +191,8 @@ initial begin
     expect_pc(32'h0, "T10 reset asincronico");
 
     // ---------- resultado ----------
-    if (errors == 0) $display("if_stage_tb: TEST PASSED");
-    else             $display("if_stage_tb: TEST FAILED - HUBO %0d ERRORES", errors);
+    if (errors == 0) $display("if_stage_tb: TODO OK");
+    else             $display("if_stage_tb: HUBO %0d ERRORES", errors);
     $finish;
 end
 

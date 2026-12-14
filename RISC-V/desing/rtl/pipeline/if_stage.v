@@ -1,20 +1,35 @@
 /* Etapa IF (Instruction Fetch)
 ----------------------------------------------------------------------
-La etapa IF es responsable de buscar las instrucciones en la memoria de
-programa y proporcionarlas a la etapa siguiente.
+Contiene el PC, la memoria de programa, el sumador PC + 4 y el registro
+de pipeline IF/ID (el registro de salida de la etapa).
 
-Señales de control:
+    PC -> instr_mem -> | IF/ID |
+     ^                    pc, pc+4, instr, valid, imem_err
+     |
+    mux: i_redirect ? i_redirect_pc : PC + 4
+
+Señales de control (las genera la hazard_unit y la etapa EX):
 ----------------------------------------------------------------------
-| i_enable      | 0 = congela TODO. Gana sobre las demas.
-| i_stall       | 1 = el PC y el IF/ID mantienen su valor.
-| i_flush       | 1 = el IF/ID pasa a ser una burbuja.
+| Señal         | Efecto
+| i_enable      | 0 = congela TODO (PC e IF/ID). Gana sobre las demas.
+| i_stall       | 1 = el PC y el IF/ID mantienen su valor (stall por load-use,
+|               |     o frenado de la busqueda por HALT).
+| i_flush       | 1 = el IF/ID pasa a ser una burbuja (se descarta lo que
+|               |     se esta buscando).
 | i_redirect    | 1 = el proximo PC es i_redirect_pc (salto tomado, jal, jalr).
+|               |     Gana sobre i_stall: el PC siempre acepta el salto.
 ----------------------------------------------------------------------
 Prioridad en el registro IF/ID: reset > enable > flush > stall > carga.
+
+Burbuja: instruccion NOP (addi x0, x0, 0) con valid = 0. Es un nop real,
+asi las etapas siguientes no necesitan tratarla distinto; valid sirve solo
+para contar instrucciones retiradas y para los errores.
 
 Direccion fuera de rango: instr_mem devuelve HALT y activa el error. El
 error viaja en o_ifid_imem_err junto con su instruccion, y solo cuenta si
 esa instruccion llega a WB (una busqueda descartada no genera error).
+
+o_fetch_pc: PC que se esta buscando en este ciclo (solo para debug).
 
 i_halted: habilita la escritura de la memoria de programa. Lo calcula el
 modulo pipeline: 1 cuando el procesador esta detenido (enable = 0 o fin).
@@ -27,7 +42,7 @@ module if_stage
 )
 (
     input  wire                          clock               ,
-    input  wire                          i_rst_n             ,
+    input  wire                          i_rst_n             ,   // activo en bajo
     input  wire                          i_enable            ,
     input  wire                          i_stall             ,
     input  wire                          i_flush             ,
@@ -45,7 +60,10 @@ module if_stage
     output reg  [31 : 0]                 o_ifid_pc_plus4     ,
     output reg  [31 : 0]                 o_ifid_instr        ,
     output reg                           o_ifid_valid        ,
-    output reg                           o_ifid_imem_err
+    output reg                           o_ifid_imem_err     ,
+
+    // PC que se esta buscando (para debug)
+    output wire [31 : 0]                 o_fetch_pc
 );
 
 localparam [31 : 0] NOP = 32'h00000013;     // addi x0, x0, 0
@@ -56,8 +74,10 @@ wire [31 : 0] pc_current;
 wire [31 : 0] pc_plus4 = pc_current + 32'd4;
 wire [31 : 0] pc_next  = i_redirect ? i_redirect_pc : pc_plus4;
 
+assign o_fetch_pc = pc_current;
+
 // El PC avanza si esta habilitado y no hay stall; un salto siempre se acepta
-wire          pc_en    = i_enable && (i_redirect || !i_stall);
+wire          pc_en    = i_enable & (i_redirect | ~i_stall);
 
 pc u_pc (
     .clock          (clock      ),

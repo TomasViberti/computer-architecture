@@ -4,9 +4,13 @@
                               ^                       |                   |
                 forwarding_unit (EX/MEM y MEM/WB -> EX)          hazard_unit
 
+Mismos puertos que el top del monociclo, mas o_retire. Cada etapa tiene su
+registro de salida; este modulo solo las conecta.
+
   o_halt  : sube cuando el HALT llega a WB y queda en 1 hasta el reset
   o_pc    : PC del HALT
   o_retire: pulso por cada instruccion que sale del pipeline (sin el HALT)
+  o_debug_latch_data: una palabra de un latch (sel = latch, word = palabra), para la Debug Unit
   Los errores de memoria salen de WB: solo cuentan si la instruccion llega.
 ----------------------------------------------------------------------*/
 
@@ -38,7 +42,10 @@ module pipeline
     input  wire [4 : 0]                  i_debug_reg_addr    ,
     output wire [31 : 0]                 o_debug_reg_data    ,
     input  wire [DMEM_ADDR_BITS - 1 : 0] i_debug_mem_addr    ,
-    output wire [31 : 0]                 o_debug_mem_data
+    output wire [31 : 0]                 o_debug_mem_data   ,
+    input  wire [1 : 0]                  i_debug_latch_sel  ,   // 0 IF/ID, 1 ID/EX, 2 EX/MEM, 3 MEM/WB
+    input  wire [2 : 0]                  i_debug_latch_word ,   // palabra dentro del latch
+    output reg  [31 : 0]                 o_debug_latch_data
 );
 
 // ---------------------------------------------------------------------
@@ -48,6 +55,7 @@ module pipeline
 // IF/ID
 wire [31 : 0]   ifid_pc, ifid_pc_plus4, ifid_instr;
 wire            ifid_valid, ifid_imem_err;
+wire [31 : 0]   fetch_pc;
 
 // ID hacia la hazard_unit
 wire [4 : 0]    id_rs1, id_rs2;
@@ -114,7 +122,8 @@ if_stage #(
     .o_ifid_pc_plus4        (ifid_pc_plus4      ),
     .o_ifid_instr           (ifid_instr         ),
     .o_ifid_valid           (ifid_valid         ),
-    .o_ifid_imem_err        (ifid_imem_err      )
+    .o_ifid_imem_err        (ifid_imem_err      ),
+    .o_fetch_pc             (fetch_pc           )
 );
 
 id_stage u_id (
@@ -290,6 +299,51 @@ hazard_unit u_hazard (
     .o_id_bubble            (id_bubble          ),
     .o_id_flush             (id_flush           )
 );
+
+// ---------------------------------------------------------------------
+// Lectura de los latches (debug). Las palabras que no existen valen 0.
+// ---------------------------------------------------------------------
+
+always @(*) begin
+    o_debug_latch_data = 32'd0;
+    case (i_debug_latch_sel)
+        2'd0: case (i_debug_latch_word)                                  // IF/ID
+            3'd0: o_debug_latch_data = ifid_pc;
+            3'd1: o_debug_latch_data = ifid_instr;
+            3'd2: o_debug_latch_data = {30'd0, ifid_imem_err, ifid_valid};
+            3'd3: o_debug_latch_data = fetch_pc;                         // PC que se esta buscando
+            default: ;
+        endcase
+        2'd1: case (i_debug_latch_word)                                  // ID/EX
+            3'd0: o_debug_latch_data = idex_pc;
+            3'd1: o_debug_latch_data = idex_rs1_data;
+            3'd2: o_debug_latch_data = idex_rs2_data;
+            3'd3: o_debug_latch_data = idex_imm;
+            3'd4: o_debug_latch_data = {14'd0, idex_funct3, idex_rd, idex_rs2, idex_rs1};
+            3'd5: o_debug_latch_data = {16'd0, idex_imem_err, idex_valid, idex_halt, idex_jump,
+                                        idex_branch, idex_mem_to_reg, idex_mem_write, idex_mem_read,
+                                        idex_alu_ctrl, idex_alu_src, idex_reg_write};
+            default: ;
+        endcase
+        2'd2: case (i_debug_latch_word)                                  // EX/MEM
+            3'd0: o_debug_latch_data = exmem_result;
+            3'd1: o_debug_latch_data = exmem_store_data;
+            3'd2: o_debug_latch_data = exmem_pc;
+            3'd3: o_debug_latch_data = {17'd0, exmem_halt, exmem_mem_to_reg, exmem_mem_write,
+                                        exmem_mem_read, exmem_reg_write, exmem_imem_err,
+                                        exmem_valid, exmem_funct3, exmem_rd};
+            default: ;
+        endcase
+        default: case (i_debug_latch_word)                               // MEM/WB
+            3'd0: o_debug_latch_data = memwb_result;
+            3'd1: o_debug_latch_data = memwb_mem_data;
+            3'd2: o_debug_latch_data = memwb_pc;
+            3'd3: o_debug_latch_data = {21'd0, memwb_halt, memwb_mem_to_reg, memwb_reg_write,
+                                        memwb_dmem_err, memwb_imem_err, memwb_valid, memwb_rd};
+            default: ;
+        endcase
+    endcase
+end
 
 // ---------------------------------------------------------------------
 // Salidas

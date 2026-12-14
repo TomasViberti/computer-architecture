@@ -58,7 +58,10 @@ pipeline dut (
     .i_debug_reg_addr(5'd0),
     .o_debug_reg_data(dbg_reg),
     .i_debug_mem_addr(8'd0),
-    .o_debug_mem_data(dbg_mem)
+    .o_debug_mem_data(dbg_mem),
+    .i_debug_latch_sel(2'd0),
+    .i_debug_latch_word(3'd0),
+    .o_debug_latch_data()
 );
 
 // Lectura de registros y memoria de datos desde adentro del pipeline
