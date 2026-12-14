@@ -70,8 +70,10 @@ localparam [31 : 0] NOP = 32'h00000013;     // addi x0, x0, 0
 
 // ---------------- PC ----------------
 
+// keep: PC + 4 se calcula aparte y el mux de i_redirect queda despues del
+// sumador (si no, la sintesis lo mete antes y alarga el camino critico)
 wire [31 : 0] pc_current;
-wire [31 : 0] pc_plus4 = pc_current + 32'd4;
+(* keep = "true" *) wire [31 : 0] pc_plus4 = pc_current + 32'd4;
 wire [31 : 0] pc_next  = i_redirect ? i_redirect_pc : pc_plus4;
 
 assign o_fetch_pc = pc_current;

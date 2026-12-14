@@ -16,7 +16,7 @@ y guarda el resultado en el registro EX/MEM.
 module ex_stage
 (
     input  wire             clock                   ,
-    input  wire             i_rst_n                 ,
+    input  wire             i_rst_n                 ,   // activo en bajo
     input  wire             i_enable                ,
 
     // Registro ID/EX
@@ -109,8 +109,11 @@ alu u_alu (
 
 // ---------------- SALTO ----------------
 
-// beq salta con Zero = 1 y bne con Zero = 0 (funct3[0] elige cual)
-wire branch_take = i_idex_branch && (i_idex_funct3[0] ? !alu_zero : alu_zero);
+// beq salta si rs1 == rs2 y bne si son distintos (funct3[0] elige cual).
+// Se comparan los operandos directo, sin pasar por la resta de la ALU
+// (camino critico mas corto).
+wire branch_eq   = (operand_a == operand_b);
+wire branch_take = i_idex_branch && (i_idex_funct3[0] ? !branch_eq : branch_eq);
 
 wire [31 : 0] pc_target = i_idex_pc + i_idex_imm;      // branches y jal
 

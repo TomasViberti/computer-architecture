@@ -193,6 +193,12 @@ initial begin
     step;
     expect_redirect(1, 32'h60, "T5 salto hacia atras");
 
+    // el branch compara los operandos, no depende de lo que haga la ALU
+    clear_in; actrl = ALU_ADD; br = 1; funct3 = 3'd0; rs1_data = 5; rs2_data = 5;
+    imm = 32'h10; pc = 32'h40; pc4 = 32'h44; valid = 1;
+    step;
+    expect_redirect(1, 32'h50, "T5 beq no depende de la ALU");
+
     // sin branch ni jump no hay salto, aunque la ALU de Zero = 1
     clear_in; actrl = ALU_SUB; rs1_data = 7; rs2_data = 7; valid = 1;
     step;
@@ -261,8 +267,8 @@ initial begin
     chk(x_rw, 0, "T11 reset asincronico reg_write");
 
     // ---------- resultado ----------
-    if (errors == 0) $display("ex_stage_tb: TEST PASSED");
-    else             $display("ex_stage_tb: TEST FAILED - HUBO %0d ERRORES", errors);
+    if (errors == 0) $display("ex_stage_tb: TODO OK");
+    else             $display("ex_stage_tb: HUBO %0d ERRORES", errors);
     $finish;
 end
 

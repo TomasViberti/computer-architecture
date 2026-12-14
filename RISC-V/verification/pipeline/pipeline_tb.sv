@@ -16,7 +16,7 @@
 // CICLOS = instrucciones retiradas (pulsos de o_retire, sin el HALT): debe dar lo mismo que el
 // modelo. CICLOS_RELOJ = ciclos de reloj con i_enable = 1 hasta que sube o_halt.
 
-module pipeline_from_file_tb;   // nombre distinto al de los otros testbenches para que no choquen
+module pipeline_tb;   // nombre distinto al de los otros testbenches para que no choquen
 
 localparam PROG_LEN   = 256;   // palabras que se cargan; lo que no se pega queda en HALT
 localparam DMEM_DEPTH = 256;   // palabras de la memoria de datos (igual que el pipeline)
