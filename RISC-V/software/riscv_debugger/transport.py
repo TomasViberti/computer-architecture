@@ -26,16 +26,29 @@ class Transport:
         pass
 
 
+# Los bytes se mandan de a uno, no en rafaga continua: con la rafaga la placa recibio mal algun byte
+# de las primeras palabras en ~1 de cada 3 cargas (pasa tambien con --load-delay 0).
+BYTE_DELAY = 0.0001
+
+
 class SerialTransport(Transport):
-    def __init__(self, port, baudrate=115200):
+    def __init__(self, port, baudrate=115200, byte_delay=BYTE_DELAY):
         import serial                                   # solo hace falta para la placa
         self.port, self.baudrate = port, baudrate
-        self.name = f"{port} @ {baudrate}"
+        self.byte_delay = byte_delay                    # segundos entre bytes; 0 = rafaga continua
+        self.name = f"{port} @ {baudrate}" + (" (rafaga)" if not byte_delay else "")
         self.ser = serial.Serial(port, baudrate, timeout=0.25, write_timeout=2)
         time.sleep(0.2)                                 # por si quedo algo de una corrida anterior
         self.ser.reset_input_buffer()
 
     def write(self, data):
+        if self.byte_delay > 0:                         # byte por byte (ver BYTE_DELAY)
+            for i in range(len(data)):
+                self.ser.write(data[i:i + 1])
+                self.ser.flush()
+                if i + 1 < len(data):
+                    time.sleep(self.byte_delay)
+            return
         for i in range(0, len(data), 256):              # en trozos, sin pausas largas entre bytes
             self.ser.write(data[i:i + 256])
         self.ser.flush()

@@ -6,6 +6,7 @@
 sim_results/
 scripts/sim_results/
 rand_results/
+stress_fallas/
 
 # --- Vivado: carpetas generadas ----------------------------------------------
 *.cache/

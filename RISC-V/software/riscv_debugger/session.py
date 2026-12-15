@@ -15,7 +15,7 @@ from . import protocol as P
 from .legacy import model
 from .program import Program
 from .sim import SimulatedDebugUnit
-from .transport import SerialTransport, SimTransport
+from .transport import BYTE_DELAY, SerialTransport, SimTransport
 
 MAX_HISTORY = 10_000
 
@@ -31,8 +31,8 @@ class DebugSession:
 
     # ---------------- apertura ----------------
     @classmethod
-    def open_serial(cls, port, baudrate=115200, **kw):
-        return cls(SerialTransport(port, baudrate), **kw)
+    def open_serial(cls, port, baudrate=115200, byte_delay=BYTE_DELAY, **kw):
+        return cls(SerialTransport(port, baudrate, byte_delay), **kw)
 
     @classmethod
     def open_sim(cls, **kw):
@@ -97,7 +97,8 @@ class DebugSession:
         with self._lock:
             self.transport.flush_input()
             self.transport.write(P.encode_load(program.words))
-            self._expect_ok("LOAD", timeout=2.0 + len(program) * 0.001)
+            pausa = getattr(self.transport, "byte_delay", 0.0) * (4 * len(program) + 3)
+            self._expect_ok("LOAD", timeout=2.0 + len(program) * 0.001 + pausa)
         self.program = program
         self.log(f"LOAD: {len(program)} palabras cargadas")
         if not program.has_halt:

@@ -8,7 +8,6 @@
 import argparse
 import cmd
 import json
-import shlex
 import sys
 
 from rich import box
@@ -20,7 +19,7 @@ from rich.table import Table
 from . import protocol as P
 from .program import ABI_NAMES, AsmError, disassemble, fmt_value, load_program
 from .session import DebugSession
-from .transport import list_serial_ports
+from .transport import BYTE_DELAY, list_serial_ports
 
 console = Console(highlight=False)
 err = Console(highlight=False, stderr=True)   # mensajes de progreso: stdout queda limpio para --json
@@ -208,7 +207,7 @@ def connect(args):
                 raise SystemExit("Indica el puerto con -p (o usa --sim para el simulador)")
             port = ports[0][0]
         try:
-            s = DebugSession.open_serial(port, args.baud, log=log)
+            s = DebugSession.open_serial(port, args.baud, byte_delay=args.load_delay / 1000.0, log=log)
         except Exception as e:
             show_ports()
             raise SystemExit(f"No se pudo abrir {port}: {e}")
@@ -396,7 +395,7 @@ class Shell(cmd.Cmd):
 # main
 # ============================================================================
 
-CONN_DEFAULTS = {"port": None, "baud": 115200, "sim": False, "timeout": 10.0}
+CONN_DEFAULTS = {"port": None, "baud": 115200, "sim": False, "timeout": 10.0, "load_delay": BYTE_DELAY * 1000}
 
 
 def build_parser():
@@ -409,6 +408,9 @@ def build_parser():
     g.add_argument("-b", "--baud", type=int, default=S, help="baudrate (default: 115200)")
     g.add_argument("--sim", action="store_true", default=S, help="usar la Debug Unit simulada en lugar de la placa")
     g.add_argument("-t", "--timeout", type=float, default=S, help="segundos de espera del estado tras RUN (default: 10)")
+    g.add_argument("--load-delay", type=float, default=S, metavar="MS",
+                   help="pausa en ms entre bytes enviados (default: 0.1; 0 = rafaga continua, que "
+                        "puede corromper la carga; maximo 50)")
 
     ap = argparse.ArgumentParser(prog="cli.py", description="CLI de la Debug Unit RISC-V",
                                  parents=[conn])
@@ -445,6 +447,8 @@ def main(argv=None):
     for k, v in CONN_DEFAULTS.items():
         if not hasattr(args, k):
             setattr(args, k, v)
+    if not 0 <= args.load_delay <= 50:
+        raise SystemExit("--load-delay: entre 0 y 50 ms (la Debug Unit abandona el comando tras 100 ms de silencio)")
 
     if args.cmd == "ports":
         show_ports()
