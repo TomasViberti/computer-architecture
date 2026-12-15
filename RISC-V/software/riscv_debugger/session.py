@@ -3,7 +3,7 @@
     s = DebugSession.open_sim()            # o DebugSession.open_serial("/dev/ttyUSB1")
     s.load(load_program("programa.s"))
     estado = s.run()                       # modo continuo
-    estado = s.step()                      # modo paso a paso (si la Debug Unit lo soporta)
+    estado = s.step()                      # modo paso a paso (un ciclo de reloj)
 
 Agregar algo nuevo a la Debug Unit (por ejemplo, otro comando del pipeline) se hace aca y en
 protocol.py; las interfaces solo llaman a estos metodos y leen los CpuState del historial.
@@ -21,15 +21,13 @@ MAX_HISTORY = 10_000
 
 
 class DebugSession:
-    def __init__(self, transport, probe=True, log=None):
+    def __init__(self, transport, log=None):
         self.transport = transport
         self.log = log or (lambda msg, level="info": None)
-        self.info = P.INFO_V0
+        self.info = P.INFO_PIPELINE     # la Debug Unit no tiene comando de informacion
         self.program = None             # ultimo Program cargado con LOAD
         self.history = []               # CpuState recibidos, el ultimo es el actual
         self._lock = threading.Lock()   # la GUI y la TUI llaman desde hilos de trabajo
-        if probe:
-            self.probe()
 
     # ---------------- apertura ----------------
     @classmethod
@@ -37,8 +35,8 @@ class DebugSession:
         return cls(SerialTransport(port, baudrate), **kw)
 
     @classmethod
-    def open_sim(cls, version=1, **kw):
-        return cls(SimTransport(SimulatedDebugUnit(version=version)), **kw)
+    def open_sim(cls, **kw):
+        return cls(SimTransport(SimulatedDebugUnit()), **kw)
 
     @property
     def is_sim(self):
@@ -89,16 +87,7 @@ class DebugSession:
 
     # ---------------- comandos ----------------
     def probe(self):
-        """Pregunta version y capacidades. Una Debug Unit v0 no conoce INFO: se asume v0."""
-        with self._lock:
-            self.transport.flush_input()
-            self.transport.write(bytes([P.CMD_INFO]))
-            try:
-                self._expect_ok("INFO", timeout=1.0)
-                self.info = P.read_info(self.transport)
-            except P.Unsupported:
-                self.info = P.INFO_V0
-        self.log(f"Debug Unit v{self.info.version}: {', '.join(self.info.cap_names())}")
+        """La Debug Unit no tiene comando de informacion: devuelve los parametros fijos del top."""
         return self.info
 
     def load(self, program: Program):
@@ -115,38 +104,63 @@ class DebugSession:
             self.log("el programa no tiene HALT: termina solo si el PC sale de la memoria", "warn")
 
     def run(self, timeout=10.0):
-        """Modo continuo: desde PC = 0 hasta el HALT. Devuelve el estado final."""
+        """Modo continuo: desde PC = 0 hasta el HALT. Devuelve el estado final (paquete 10)."""
         with self._lock:
             self.transport.write(bytes([P.CMD_RUN]))
             self._expect_ok("RUN")
             try:
-                st = P.read_state(self.transport, timeout, origin="run")
+                st = P.read_state(self.transport, timeout, origin="run", expect=(P.PKT_FINAL,))
             except P.ProtocolError as e:
                 raise P.ProtocolError(f"{e}. Si el programa no termina (bucle infinito), baja y "
                                       "subi el switch de reset; si es largo, usa un timeout mayor")
-        self.log(f"RUN: HALT en PC=0x{st.pc:08x} despues de {st.cycles} ciclos")
+        self.log(f"RUN: HALT en PC=0x{st.pc:08x} despues de {st.cycles} instrucciones "
+                 f"y {st.clock_cycles} ciclos de reloj")
         return self._push(st)
 
-    def step(self):
-        """Modo paso a paso: un ciclo de clock. Devuelve el estado despues de ese ciclo."""
-        if not self.can_step:
-            raise P.Unsupported(f"la Debug Unit v{self.info.version} no soporta STEP "
-                                "(llega con el pipeline; mientras tanto, usa el simulador)")
+    def step(self, read_mem=True):
+        """Modo paso a paso: un ciclo de reloj. Devuelve el estado despues de ese ciclo.
+
+        El paquete 11 no trae la memoria de datos: con read_mem=True se la pide enseguida
+        (comando MEM) para que el estado quede completo. Con read_mem=False el estado conserva la
+        memoria anterior y queda marcado como mem_stale (para recorrer muchos pasos rapido; despues
+        se llama a refresh_mem()).
+        """
         with self._lock:
             self.transport.write(bytes([P.CMD_STEP]))
-            self._expect_ok("STEP")
-            st = P.read_state(self.transport, 2.0, origin="step")
+            st = P.read_state(self.transport, 2.0, origin="step", expect=(P.PKT_STEP,))
+            if read_mem:
+                self.transport.write(bytes([P.CMD_MEM]))
+                st.mem = P.read_mem(self.transport, 3.0)
+            else:
+                prev = self.state
+                st.mem = list(prev.mem) if prev else [0] * self.info.dmem_depth
+                st.mem_stale = True
         if st.halted:
-            self.log(f"STEP: llego al HALT (PC=0x{st.pc:08x}, {st.cycles} ciclos). "
-                     "El proximo STEP empieza de nuevo desde PC = 0")
+            self.log(f"STEP: el HALT llego a WB (PC=0x{st.pc:08x}, {st.cycles} instrucciones, "
+                     f"{st.clock_cycles} ciclos de reloj). El proximo STEP empieza de nuevo desde PC = 0")
         return self._push(st)
+
+    def read_data_memory(self):
+        """Comando MEM: la memoria de datos completa (lista de palabras)."""
+        with self._lock:
+            self.transport.write(bytes([P.CMD_MEM]))
+            return P.read_mem(self.transport, 3.0)
+
+    def refresh_mem(self):
+        """Lee la memoria de datos y la pone en el ultimo estado (despues de pasos con read_mem=False)."""
+        mem = self.read_data_memory()
+        st = self.state
+        if st is not None:
+            st.mem, st.mem_stale = mem, False
+        return st
 
     def step_n(self, n, stop_on_halt=True):
         out = []
-        for _ in range(n):
-            out.append(self.step())
+        for k in range(n):
+            out.append(self.step(read_mem=False))
             if stop_on_halt and out[-1].halted:
                 break
+        self.refresh_mem()
         return out
 
     # ---------------- solo simulador ----------------
@@ -167,17 +181,33 @@ class DebugSession:
 
     # ---------------- utilidades ----------------
     def compare_with_model(self, state=None, max_cycles=200_000):
-        """Corre el modelo con el ultimo programa cargado y compara. Devuelve la lista de diferencias."""
+        """Corre el modelo con el ultimo programa cargado y compara. Devuelve la lista de diferencias.
+
+        Compara el estado final (PC, CICLOS, errores, registros y memoria) y los ciclos de reloj
+        (N + 4 + L + 2R). Solo tiene sentido con un estado en el que el HALT ya llego a WB.
+        """
         state = state or self.state
         if state is None or self.program is None:
             raise P.ProtocolError("hace falta un programa cargado y un estado recibido")
+        if not state.halted:
+            raise P.ProtocolError("el estado no es final (el HALT todavia no llego a WB): "
+                                  "seguir con step hasta el HALT o usar run")
         cpu = model.Cpu(self.program.words, self.info.imem_depth, self.info.dmem_depth)
         while cpu.ciclos < max_cycles and cpu.paso():
             pass
         expected = dict(l.split("=", 1) for l in model.lineas_estado(cpu, cpu.en_halt()))
         got = dict(l.split("=", 1) for l in state.to_text().splitlines())
-        return model.comparar(expected, got)
+        if state.mem_stale:
+            got = {k: v for k, v in got.items() if not k.startswith("MEM[")}
+            expected = {k: v for k, v in expected.items() if not k.startswith("MEM[")}
+        diffs = model.comparar(expected, got)
+        if hasattr(cpu, "reloj_esperado") and state.clock_cycles != cpu.reloj_esperado():
+            diffs.append(f"  CICLOS_RELOJ: modelo {cpu.reloj_esperado()}, RTL {state.clock_cycles}")
+        return diffs
 
     @staticmethod
     def save_state(state, path):
-        Path(path).write_text(state.to_text(), encoding="utf-8", newline="\n")
+        """Guarda el estado como rtl_state.txt y, al lado, los ciclos de reloj como rtl_clocks.txt."""
+        path = Path(path)
+        path.write_text(state.to_text(), encoding="utf-8", newline="\n")
+        (path.parent / "rtl_clocks.txt").write_text(state.clocks_text(), encoding="utf-8", newline="\n")

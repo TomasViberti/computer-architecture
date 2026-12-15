@@ -2,7 +2,7 @@
 
     python cli.py --sim run ../scripts/program.txt
     python cli.py -p /dev/ttyUSB1 run programa.s --compare
-    python cli.py --sim step programa.s -n 10
+    python cli.py --sim step programa.s -n 10      # un ciclo de reloj por linea, con el pipeline
     python cli.py --sim shell programa.s
 """
 import argparse
@@ -45,9 +45,9 @@ def instr_at(program, pc):
 
 def state_summary(st, program=None):
     w = instr_at(program, st.pc)
-    nxt = f"   [bold]proxima:[/bold] {escape(disassemble(w, st.pc))}" if w is not None else ""
-    return (f"[bold]PC[/bold] 0x{st.pc:08X}   [bold]CICLOS[/bold] {st.cycles}   {_flags(st)}"
-            f"   [dim]({st.origin})[/dim]{nxt}")
+    nxt = f"   [bold]en WB:[/bold] {escape(disassemble(w, st.pc))}" if w is not None and not st.halted else ""
+    return (f"[bold]PC[/bold] 0x{st.pc:08X}   [bold]INSTR[/bold] {st.cycles}   "
+            f"[bold]RELOJ[/bold] {st.clock_cycles}   {_flags(st)}   [dim]({st.origin})[/dim]{nxt}")
 
 
 def regs_table(st, prev=None):
@@ -86,7 +86,7 @@ def mem_table(st, prev=None, show_all=False):
 
 def latches_table(st, prev=None):
     if not st.latches:
-        return "[dim]Sin latches intermedios (el monociclo no tiene; los manda el pipeline)[/dim]"
+        return "[dim]Sin latches en este estado[/dim]"
     prev_map = {l.id: dict((n, v) for n, v, _ in l.fields()) for l in (prev.latches if prev else [])}
     t = Table(title="Latches intermedios", box=box.SIMPLE_HEAVY)
     t.add_column("Latch", style="bold magenta")
@@ -116,15 +116,35 @@ def change_list(st, prev):
     return out
 
 
+def stage_texts(st, program):
+    """Instruccion en cada etapa despues del ciclo (de los latches). '-' = burbuja."""
+    L = {l.id: {n: v for n, v, _ in l.fields()} for l in st.latches}
+    if len(L) < 4:
+        return None
+
+    def at(pc):
+        w = instr_at(program, pc)
+        if w is not None:
+            return disassemble(w)
+        return "halt (relleno)" if pc % 4 == 0 and 0 <= pc // 4 < 256 else f"@0x{pc:x}"
+
+    def txt(pc, valid):
+        return at(pc) if valid else "-"
+
+    return [("IF", at(L[0].get("pc_busqueda", 0))),
+            ("ID", txt(L[0]["pc"], L[0]["valid"])),
+            ("EX", txt(L[1]["pc"], L[1]["valid"])),
+            ("MEM", txt(L[2]["pc"], L[2]["valid"])),
+            ("WB", txt(L[3]["pc"], L[3]["valid"]))]
+
+
 def show_step(st, prev, program):
-    """Una linea por paso: lo que se ejecuto y lo que cambio."""
-    pc0 = prev.pc if prev is not None and not prev.halted else 0
-    w = instr_at(program, pc0)
-    ins = disassemble(w, pc0) if w is not None else "?"
-    ch = (", ".join(change_list(st, prev)) or "-") if prev else "(sin estado anterior para comparar)"
+    """Una linea por ciclo de reloj: la instruccion en cada etapa y lo que cambio."""
+    stages = stage_texts(st, program)
+    pipe = "  ".join(f"[cyan]{n}[/cyan] {escape(t):<18}" for n, t in stages) if stages else ""
+    ch = (", ".join(change_list(st, prev)) or "") if prev else ""
     halt = "  [green]HALT[/green]" if st.halted else ""
-    console.print(f"[dim]{st.cycles:5d}[/dim]  [cyan]0x{pc0:04x}[/cyan]  {escape(ins):<28} "
-                  f"[yellow]{escape(ch)}[/yellow]{halt}")
+    console.print(f"[dim]{st.clock_cycles:5d}[/dim]  {pipe}[yellow]{escape(ch)}[/yellow]{halt}")
 
 
 def show_program(program, pc=None):
@@ -178,7 +198,7 @@ def show_ports():
 
 def connect(args):
     if args.sim:
-        s = DebugSession.open_sim(version=args.sim_protocol, log=log)
+        s = DebugSession.open_sim(log=log)
     else:
         port = args.port
         if not port:
@@ -188,12 +208,12 @@ def connect(args):
                 raise SystemExit("Indica el puerto con -p (o usa --sim para el simulador)")
             port = ports[0][0]
         try:
-            s = DebugSession.open_serial(port, args.baud, log=log, probe=not args.no_probe)
+            s = DebugSession.open_serial(port, args.baud, log=log)
         except Exception as e:
             show_ports()
             raise SystemExit(f"No se pudo abrir {port}: {e}")
     err.print(f"[green]✓ Conectado:[/green] {escape(s.name)}   "
-                  f"[dim]Debug Unit v{s.info.version} ({', '.join(s.info.cap_names())})[/dim]")
+                  f"[dim]Debug Unit ({', '.join(s.info.cap_names())})[/dim]")
     return s
 
 
@@ -272,7 +292,8 @@ class Shell(cmd.Cmd):
         show_state(st, prev, self.s.program)
 
     def do_step(self, arg):
-        """step [n]   Modo paso a paso: n ciclos de clock (1 por defecto), una linea por ciclo."""
+        """step [n]   Modo paso a paso: n ciclos de reloj (1 por defecto), una linea por ciclo
+                con la instruccion en cada etapa (IF, ID, EX, MEM, WB)."""
         n = int(arg) if arg.strip() else 1
         self.view = None
         for _ in range(n):
@@ -296,9 +317,21 @@ class Shell(cmd.Cmd):
         console.print(regs_table(st, prev))
 
     def do_mem(self, arg):
-        """mem [all]   Memoria de datos usada (o toda, con 'all')."""
+        """mem [all]   Memoria de datos usada (o toda, con 'all'), del estado que se muestra."""
         _, st, prev = self._current()
         console.print(mem_table(st, prev, arg.strip() == "all"))
+
+    def do_dmem(self, arg):
+        """dmem   Pide la memoria de datos a la Debug Unit (comando MEM) y la muestra. No agrega un estado."""
+        words = self.s.read_data_memory()
+        t = Table(title=f"Memoria de datos ({len(words)} palabras, comando MEM)", box=box.SIMPLE_HEAVY)
+        t.add_column("Direccion", style="bold cyan")
+        t.add_column("Hex")
+        t.add_column("Decimal", justify="right")
+        for i, w in enumerate(words):
+            if w or arg.strip() == "all":
+                t.add_row(f"0x{i * 4:08X}", f"0x{w:08X}", fmt_value(w, "sdec"))
+        console.print(t)
 
     def do_latches(self, arg):
         """latches   Latches intermedios del pipeline (IF/ID, ID/EX, EX/MEM, MEM/WB)."""
@@ -309,7 +342,7 @@ class Shell(cmd.Cmd):
         """history   Lista los estados recibidos. 'show <n>' vuelve a uno; 'show' vuelve al ultimo."""
         for i, st in enumerate(self.s.history[-40:], start=max(0, len(self.s.history) - 40)):
             mark = "▶" if (self.view if self.view is not None else len(self.s.history) - 1) == i else " "
-            console.print(f"{mark} #{i:<4} {st.origin:<4} ciclo {st.cycles:<6} PC 0x{st.pc:08x}"
+            console.print(f"{mark} #{i:<4} {st.origin:<4} reloj {st.clock_cycles:<6} PC 0x{st.pc:08x}"
                           + ("  HALT" if st.halted else ""))
 
     def do_show(self, arg):
@@ -337,13 +370,13 @@ class Shell(cmd.Cmd):
         console.print(f"[green]✓ guardado en {escape(path)}[/green]")
 
     def do_info(self, arg):
-        """info   Version y capacidades de la Debug Unit (vuelve a preguntar)."""
-        i = self.s.probe()
-        console.print(f"v{i.version}  capacidades: {', '.join(i.cap_names())}  "
+        """info   Comandos de la Debug Unit y profundidad de las memorias."""
+        i = self.s.info
+        console.print(f"comandos: {', '.join(i.cap_names())}  "
                       f"imem {i.imem_depth} palabras  dmem {i.dmem_depth} palabras")
 
     def do_reset(self, arg):
-        """reset   (simulador) Como bajar y subir el switch de reset: corta un programa colgado."""
+        """reset   (simulador) Como bajar y subir el switch de reset (SW15): corta un programa colgado."""
         self.s.sim_reset_switch()
 
     def do_reprogram(self, arg):
@@ -363,8 +396,7 @@ class Shell(cmd.Cmd):
 # main
 # ============================================================================
 
-CONN_DEFAULTS = {"port": None, "baud": 115200, "sim": False, "sim_protocol": 1,
-                 "no_probe": False, "timeout": 10.0}
+CONN_DEFAULTS = {"port": None, "baud": 115200, "sim": False, "timeout": 10.0}
 
 
 def build_parser():
@@ -376,9 +408,6 @@ def build_parser():
     g.add_argument("-p", "--port", default=S, help="puerto serie (COM8, /dev/ttyUSB1). Sin -p: el unico detectado")
     g.add_argument("-b", "--baud", type=int, default=S, help="baudrate (default: 115200)")
     g.add_argument("--sim", action="store_true", default=S, help="usar la Debug Unit simulada en lugar de la placa")
-    g.add_argument("--sim-protocol", type=int, choices=(0, 1), default=S,
-                   help="0 = como el RTL actual (LOAD/RUN), 1 = propuesta con STEP (default)")
-    g.add_argument("--no-probe", action="store_true", default=S, help="no preguntar version al conectar (asume v0)")
     g.add_argument("-t", "--timeout", type=float, default=S, help="segundos de espera del estado tras RUN (default: 10)")
 
     ap = argparse.ArgumentParser(prog="cli.py", description="CLI de la Debug Unit RISC-V",
@@ -386,7 +415,7 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("ports", help="lista los puertos serie")
-    sub.add_parser("info", parents=[conn], help="version y capacidades de la Debug Unit")
+    sub.add_parser("info", parents=[conn], help="comandos de la Debug Unit y profundidad de las memorias")
 
     a = sub.add_parser("asm", help="ensambla a machine_code.txt (sin conectarse)")
     a.add_argument("source")
@@ -396,7 +425,7 @@ def build_parser():
     d.add_argument("program")
 
     for name, hlp in (("run", "carga, ejecuta hasta el HALT y muestra el estado final"),
-                      ("step", "carga y ejecuta paso a paso, mostrando cada ciclo")):
+                      ("step", "carga y ejecuta paso a paso (un ciclo de reloj por paso), mostrando cada ciclo")):
         r = sub.add_parser(name, parents=[conn], help=hlp)
         r.add_argument("program", help="assembler (.s/.txt) o machine_code.txt")
         r.add_argument("-o", "--output", help="guardar el estado final (formato rtl_state.txt)")
@@ -404,7 +433,7 @@ def build_parser():
         r.add_argument("--json", action="store_true", help="imprimir el/los estado(s) en JSON")
         r.add_argument("--mem-all", action="store_true", help="mostrar toda la memoria de datos")
         if name == "step":
-            r.add_argument("-n", type=int, default=1000, help="maximo de ciclos (default: hasta el HALT, 1000)")
+            r.add_argument("-n", type=int, default=1000, help="maximo de ciclos de reloj (default: hasta el HALT, 1000)")
 
     sh = sub.add_parser("shell", parents=[conn], help="shell interactivo")
     sh.add_argument("program", nargs="?")
@@ -435,8 +464,7 @@ def main(argv=None):
     try:
         if args.cmd == "info":
             i = s.info
-            console.print(f"v{i.version}  capacidades: {', '.join(i.cap_names())}  "
-                          f"imem {i.imem_depth}  dmem {i.dmem_depth}")
+            console.print(f"comandos: {', '.join(i.cap_names())}  imem {i.imem_depth}  dmem {i.dmem_depth}")
             return 0
         if args.cmd == "shell":
             Shell(s, args.program, args.timeout).cmdloop()

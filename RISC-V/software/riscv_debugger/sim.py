@@ -1,27 +1,24 @@
-"""Debug Unit simulada: el mismo protocolo que la placa, con el modelo en Python como procesador.
+"""Debug Unit simulada: el mismo protocolo que la placa, con un pipeline ciclo a ciclo como procesador.
 
 Sirve para usar y probar las interfaces sin la FPGA. Recibe y manda bytes igual que
-debug_unit.v, y el procesador es el Cpu de scripts/monocycle_model.py.
+debug_unit.v y el procesador es pipeline_sim.Pipeline (replica el RTL de las etapas).
 
 Imita tambien lo que hace la placa entre programas:
-  - LOAD escribe solo las N primeras palabras; el resto de la memoria de programa queda
-    como estaba.
+  - LOAD escribe las N palabras y rellena el resto de la memoria de programa con HALT.
   - Ni LOAD ni RUN vacian los registros ni la memoria de datos.
   - Un programa que no termina deja a la Debug Unit sin contestar hasta que se "baja y sube
     el switch de reset" (reset_switch()). Reprogramar la FPGA (reprogram_fpga()) si vacia todo.
-
-version=0 se comporta exactamente como el RTL actual (solo LOAD y RUN).
-version=1 agrega STEP e INFO, la propuesta de protocolo para el pipeline.
+  - RUN y STEP cuentan CICLOS, CICLOS_RELOJ, errores y PC como lo hace la Debug Unit
+    (ver RUN_EXEC y STEP_RUN / STEP_SETTLE en debug_unit.v).
 """
 import struct
 
-from .legacy import model
 from . import protocol as P
+from .pipeline_sim import HALT_WORD, Pipeline
 
 
 class SimulatedDebugUnit:
-    def __init__(self, version=1, imem_depth=256, dmem_depth=256, max_cycles=200_000):
-        self.version = version
+    def __init__(self, imem_depth=256, dmem_depth=256, max_cycles=200_000):
         self.imem_depth, self.dmem_depth = imem_depth, dmem_depth
         self.max_cycles = max_cycles    # mas que esto se toma como "no termina nunca"
         self.out = bytearray()
@@ -30,15 +27,23 @@ class SimulatedDebugUnit:
     # ---------------- acciones "fisicas" sobre la placa ----------------
     def reprogram_fpga(self):
         """Como volver a programar el bitstream: todo vuelve al estado inicial."""
-        self.cpu = model.Cpu([], self.imem_depth, self.dmem_depth)
+        self.cpu = Pipeline(self.imem_depth, self.dmem_depth)
         self.reset_switch()
 
     def reset_switch(self):
         """Como bajar y subir el switch de reset: corta lo que este haciendo la Debug Unit."""
         self._pending = bytearray()
         self._busy = False              # el procesador esta en un programa que no termina
-        self._stepping = False          # el procesador esta fuera de reset en modo paso a paso
+        self._session = False           # cpu_rst_reg: hay una sesion de paso a paso activa
+        self.cpu.reset()
+        self._clear_counters()
         self.out.clear()
+
+    def _clear_counters(self):
+        self.ret = self.clk = 0
+        self.eimem = self.edmem = False
+        self.halt_flag = False
+        self.pc_reg = 0
 
     # ---------------- lado transporte ----------------
     def take(self, n):
@@ -74,65 +79,93 @@ class SimulatedDebugUnit:
                 return False
             n = struct.unpack("<H", self._pending[1:3])[0]
             if n == 0 or n > self.imem_depth:
+                self._cancel_session()
                 self._error(P.REPLY_ERR_PARAM)
                 return True
             if len(self._pending) < 3 + 4 * n:
                 return False
             words = struct.unpack(f"<{n}I", self._pending[3:3 + 4 * n])
             del self._pending[:3 + 4 * n]
-            self.cpu.imem[:n] = list(words)
-            self._stepping = False      # el procesador queda en reset
+            self._cancel_session()
+            self.cpu.imem[:] = list(words) + [HALT_WORD] * (self.imem_depth - n)
             self._reply(P.REPLY_OK)
             return True
 
         del self._pending[:1]
         if cmd == P.CMD_RUN:
+            self._cancel_session()
             self._reply(P.REPLY_OK)
             self._run()
-        elif cmd == P.CMD_STEP and self.version >= 1:
-            self._reply(P.REPLY_OK)
+        elif cmd == P.CMD_STEP:
             self._step()
-        elif cmd == P.CMD_INFO and self.version >= 1:
-            self._reply(P.REPLY_OK)
-            self.out += P.encode_info(P.DebugInfo(self.version, P.CAP_LOAD | P.CAP_RUN | P.CAP_STEP,
-                                                  self.imem_depth, self.dmem_depth))
+        elif cmd == P.CMD_MEM:
+            self.out += P.encode_mem(self._mem_words())
         else:
             self._error(P.REPLY_ERR_CMD)
         return True
 
-    def _release_reset(self):
+    def _cancel_session(self):
+        """LOAD y RUN dejan al procesador en reset (cancelan un paso a paso)."""
+        self._session = False
+        self.cpu.reset()
+
+    def _mem_words(self):
+        m = self.cpu.dmem
+        return [int.from_bytes(m[i:i + 4], "little") for i in range(0, len(m), 4)]
+
+    def _state(self, origin, final):
         cpu = self.cpu
-        cpu.pc, cpu.ciclos, cpu.err_imem, cpu.err_dmem = 0, 0, False, False
+        return P.CpuState(pc=self.pc_reg, cycles=self.ret, clock_cycles=self.clk, halted=self.halt_flag,
+                          err_imem=self.eimem, err_dmem=self.edmem, regs=list(cpu.regs),
+                          mem=self._mem_words() if final else [],
+                          latches=P.latches_from_words(cpu.latch_words()), origin=origin)
 
     def _run(self):
-        self._release_reset()
-        self._stepping = False
+        """RUN_START / RUN_EXEC: corre con enable = 1 hasta que el HALT llega a WB."""
         cpu = self.cpu
-        while cpu.ciclos < self.max_cycles:
-            if not cpu.paso():
-                self._send_state()
+        cpu.reset()
+        self._clear_counters()
+        for _ in range(self.max_cycles):
+            if cpu.wb_imem_err:
+                self.eimem = True
+            if cpu.wb_dmem_err:
+                self.edmem = True
+            if cpu.retire:
+                self.ret += 1
+            if cpu.halt:
+                # La Debug Unit baja enable en este ciclo, pero el flanco todavia ocurre
+                self.pc_reg, self.halt_flag = cpu.out_pc, True
+                cpu.edge()
+                self.out += P.encode_state(self._state("run", True), final=True)
+                self._session = False
+                cpu.reset()
                 return
+            self.clk += 1
+            cpu.edge()
         self._busy = True               # no llega nunca al HALT: no manda el estado
 
     def _step(self):
+        """STEP_START / STEP_GO / STEP_RUN / STEP_SETTLE: un flanco de reloj."""
         cpu = self.cpu
-        if not self._stepping:
-            self._release_reset()
-            self._stepping = True
-        # El RTL captura ERROR_IMEM en cada ciclo (instruccion() con marcar=True hace lo mismo)
-        if (cpu.instruccion() & 0x7F) != 0x0B:
-            cpu.paso()
-            cpu.instruccion()
-        halted = cpu.en_halt()
-        if halted:
-            self._stepping = False      # como despues de RUN: el procesador vuelve a reset
-        self._send_state(halted)
-
-    def _send_state(self, halted=True):
-        cpu = self.cpu
-        mem = [int.from_bytes(cpu.mem[i:i + 4], "little") for i in range(0, len(cpu.mem), 4)]
-        st = P.CpuState(pc=cpu.pc, cycles=cpu.ciclos, halted=halted, err_imem=cpu.err_imem,
-                        err_dmem=cpu.err_dmem, regs=list(cpu.x), mem=mem)
-        # El monociclo no tiene latches: con la version 1 se manda el paquete 11 con 0 latches,
-        # para ejercitar el mismo camino que va a usar el pipeline.
-        self.out += P.encode_state(st, with_latches=self.version >= 1)
+        if not self._session:           # sesion nueva: suelta el reset, PC = 0, contadores en cero
+            cpu.reset()
+            self._clear_counters()
+            self._session = True
+        # STEP_RUN: se cuenta lo que habia en WB antes del flanco
+        if cpu.wb_imem_err:
+            self.eimem = True
+        if cpu.wb_dmem_err:
+            self.edmem = True
+        if cpu.retire:
+            self.ret += 1
+        if not cpu.halt:
+            self.clk += 1
+        cpu.edge()
+        # STEP_SETTLE: PC y HALT despues del flanco
+        if cpu.wb_imem_err:
+            self.eimem = True
+        self.pc_reg, self.halt_flag = cpu.out_pc, cpu.halt
+        self.out += P.encode_state(self._state("step", False), final=False)
+        if self.halt_flag:              # ultimo paso de la sesion: el procesador vuelve a reset
+            self._session = False
+            cpu.reset()

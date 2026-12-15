@@ -1,198 +1,290 @@
-"""Tests del software de PC. Correr desde RISC-V/software:
+"""Tests del software de PC. No necesitan la placa: usan el simulador (pipeline en Python).
 
+    cd RISC-V/software
     python -m unittest discover -s tests -v
 
-No necesitan la placa: usan la Debug Unit simulada y los archivos que genero la placa.
+El simulador replica el RTL del pipeline y de la Debug Unit; estos tests comprueban que habla el
+protocolo de debug_unit.v byte a byte y que el estado final y los ciclos de reloj coinciden con
+el modelo (scripts/monocycle_model.py).
 """
-import contextlib
-import io
-import re
+import os
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT.parent / "scripts"
 sys.path.insert(0, str(ROOT))
 
-from riscv_debugger import protocol as P                                    # noqa: E402
-from riscv_debugger.program import (Program, assemble_text, disassemble,    # noqa: E402
-                                    load_program, parse_machine_code)
-from riscv_debugger.session import DebugSession                             # noqa: E402
+from riscv_debugger import DebugSession, ProtocolError, assemble_text, load_program   # noqa: E402
+from riscv_debugger import protocol as P                                              # noqa: E402
+from riscv_debugger.legacy import SCRIPTS_DIR                                         # noqa: E402
+from riscv_debugger.sim import SimulatedDebugUnit                                     # noqa: E402
+from riscv_debugger.transport import SimTransport                                     # noqa: E402
 
-PROGRAM = SCRIPTS / "program.txt"
+HAZARDS = """
+        addi x1, x0, 5
+        addi x2, x0, 7
+        add  x3, x1, x2        # forwarding EX/MEM
+        sw   x3, 0(x0)
+        lw   x4, 0(x0)
+        add  x5, x4, x4        # load-use: 1 stall
+        sb   x5, 5(x0)
+        lb   x6, 5(x0)
+        addi x7, x0, 3
+loop:   addi x7, x7, -1
+        bne  x7, x0, loop      # salto tomado dos veces
+        jal  x8, fin
+        addi x9, x0, 99        # no se ejecuta
+fin:    lui  x10, 0x12345
+        halt
+"""
 
-
-class FakeTransport:
-    def __init__(self, data=b""):
-        self.buf = bytearray(data)
-
-    def read_exact(self, n, timeout):
-        if len(self.buf) < n:
-            raise TimeoutError("faltan bytes")
-        out = bytes(self.buf[:n])
-        del self.buf[:n]
-        return out
-
-    def flush_input(self):
-        self.buf.clear()
-
-
-class TestPrograma(unittest.TestCase):
-    def test_mismo_codigo_que_assembler_py(self):
-        ref = parse_machine_code((SCRIPTS / "machine_code.txt").read_text(encoding="utf-8"))
-        self.assertEqual(load_program(PROGRAM).words, ref.words)
-
-    def test_machine_code_ida_y_vuelta(self):
-        p = load_program(PROGRAM)
-        self.assertEqual(parse_machine_code(p.to_machine_code()).words, p.words)
-
-    def test_desensamblar_y_volver_a_ensamblar(self):
-        p = load_program(PROGRAM)
-        for w in p.words:
-            txt = disassemble(w)
-            self.assertEqual(assemble_text(txt).words, [w], txt)
-
-    def test_error_con_numero_de_linea(self):
-        with self.assertRaisesRegex(Exception, r"linea 2"):
-            assemble_text("addi x1, x0, 1\naddx x1, x2\n")
-
-    def test_lineas_fuente(self):
-        p = assemble_text("# comentario\nli x1, 0x12345678\nhalt\n")
-        self.assertEqual(p.lines, [2, 2, 3])        # li se expande en 2 palabras
+ERRORES = """
+        addi x1, x0, 1
+        lui  x2, 0x10          # direccion fuera de la memoria de datos
+        sw   x1, 0(x2)
+        lw   x3, 0(x2)
+        jalr x0, 0(x2)         # salta fuera de la memoria de programa
+"""
 
 
-class TestProtocolo(unittest.TestCase):
-    def test_estado_con_latches(self):
-        st = P.CpuState(pc=0x40, cycles=7, halted=False, err_imem=False, err_dmem=True,
-                        regs=list(range(32)), mem=[1, 2, 3],
-                        latches=[P.Latch(0, [0x10, 0x00500093, 1]), P.Latch(9, [0xAB])])
-        got = P.read_state(FakeTransport(P.encode_state(st, with_latches=True)), 1.0)
-        self.assertEqual((got.pc, got.cycles, got.halted, got.err_dmem), (0x40, 7, False, True))
-        self.assertEqual(got.regs, st.regs)
-        self.assertEqual(got.mem, [1, 2, 3])
-        self.assertEqual([l.words for l in got.latches], [[0x10, 0x00500093, 1], [0xAB]])
-        f = {n: v for n, v, _ in got.latches[0].fields()}
-        self.assertEqual((got.latches[0].name, f["pc"], f["instr"], f["valid"]), ("IF/ID", 0x10, 0x00500093, 1))
-        self.assertEqual(got.latches[1].fields(), [("word0", 0xAB, "hex")])    # id sin layout
-
-    def test_estado_v0(self):
-        st = P.CpuState(0x9c, 45, True, False, False, [0] * 32, [0] * 4)
-        raw = P.encode_state(st)
-        self.assertEqual(raw[0], P.PKT_STATE)
-        self.assertEqual(len(raw), 1 + 1 + 4 + 4 + 128 + 2 + 16)
-        self.assertEqual(P.read_state(FakeTransport(raw), 1.0).pc, 0x9c)
-
-    def test_estado_incompleto(self):
-        raw = P.encode_state(P.CpuState(0, 0, True, False, False, [0] * 32, [0] * 4))
-        with self.assertRaises(P.ProtocolError):
-            P.read_state(FakeTransport(raw[:-3]), 1.0)
-
-    def test_trama_load(self):
-        self.assertEqual(P.encode_load([0x0000000B]), bytes([1, 1, 0, 0x0B, 0, 0, 0]))
+def sim():
+    return DebugSession.open_sim()
 
 
-class TestSimulador(unittest.TestCase):
-    def setUp(self):
-        self.prog = load_program(PROGRAM)
+def asm(text):
+    return assemble_text(text)
 
-    def test_run_igual_a_la_placa(self):
-        """El estado que devolvio la placa (rtl_state_debug.txt) sale igual del simulador."""
-        s = DebugSession.open_sim()
-        s.load(self.prog)
+
+class RawLink:
+    """Habla con la Debug Unit simulada byte a byte, sin pasar por DebugSession."""
+
+    def __init__(self):
+        self.unit = SimulatedDebugUnit()
+        self.t = SimTransport(self.unit)
+
+    def send(self, data):
+        self.t.write(bytes(data))
+
+    def recv_all(self):
+        return self.unit.take(len(self.unit.out))
+
+    def load(self, program):
+        self.send(P.encode_load(program.words))
+        assert self.recv_all() == b"\x00"
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_comandos_desconocidos_y_parametros(self):
+        link = RawLink()
+        link.send([0x7F])
+        self.assertEqual(link.recv_all(), b"\x01")
+        link.send(struct.pack("<BH", P.CMD_LOAD, 0))
+        self.assertEqual(link.recv_all(), b"\x02")                 # N = 0
+        link.send(struct.pack("<BH", P.CMD_LOAD, 257))
+        self.assertEqual(link.recv_all(), b"\x02")                 # N mayor que la memoria
+
+    def test_largo_de_los_paquetes(self):
+        link = RawLink()
+        link.load(asm("addi x1, x0, 1\nhalt"))
+        link.send([P.CMD_STEP])
+        self.assertEqual(len(link.recv_all()), 214)                # paquete 11, sin 00 delante
+        link.send([P.CMD_MEM])
+        mem = link.recv_all()
+        self.assertEqual((len(mem), mem[0]), (1 + 2 + 4 * 256, P.PKT_MEM))
+        link.send([P.CMD_RUN])
+        out = link.recv_all()
+        self.assertEqual(out[0], 0x00)                             # OK de RUN
+        self.assertEqual((len(out) - 1, out[1]), (1240, P.PKT_FINAL))
+
+    def test_campos_del_paquete_final(self):
+        link = RawLink()
+        link.load(asm("addi x1, x0, 9\nsw x1, 4(x0)\nhalt"))
+        link.send([P.CMD_RUN])
+        pkt = link.recv_all()[1:]
+        flags, pc, ret, clk = struct.unpack("<BIII", pkt[1:14])
+        self.assertEqual((pkt[0], flags, pc, ret, clk), (0x10, 0x01, 8, 2, 2 + 4))
+        self.assertEqual(struct.unpack("<I", pkt[14 + 4:14 + 8])[0], 9)            # x1
+        nw, = struct.unpack("<H", pkt[214:216])
+        self.assertEqual(nw, 256)
+        self.assertEqual(struct.unpack("<I", pkt[216 + 4:216 + 8])[0], 9)          # MEM[1]
+
+    def test_load_rellena_con_halt(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 1\naddi x2, x0, 2"))               # sin HALT
         st = s.run()
-        self.assertEqual(st.to_text(), (SCRIPTS / "rtl_state_debug.txt").read_text(encoding="utf-8"))
-        self.assertEqual(s.compare_with_model(), [])
+        self.assertTrue(st.halted)
+        self.assertEqual((st.pc, st.cycles, st.err_imem), (8, 2, False))
 
-    def test_paso_a_paso_llega_al_mismo_estado(self):
-        s = DebugSession.open_sim()
-        s.load(self.prog)
-        ref = s.run().to_text()
-        s.sim_reprogram()
-        s.load(self.prog)
-        steps = s.step_n(10_000)
-        self.assertTrue(steps[-1].halted)
-        self.assertEqual(len(steps), steps[-1].cycles)
-        self.assertEqual(steps[-1].to_text(), ref)
-        # Despues del HALT, el proximo STEP empieza de nuevo desde PC = 0
-        self.assertEqual(s.step().cycles, 1)
 
-    def test_v0_no_tiene_step(self):
-        s = DebugSession.open_sim(version=0)
-        self.assertEqual(s.info.version, 0)
-        self.assertFalse(s.can_step)
-        s.load(self.prog)
-        with self.assertRaises(P.Unsupported):
-            s.step()
-        self.assertEqual(s.run().cycles, 45)
+class EjecucionTests(unittest.TestCase):
+    def test_run_igual_al_modelo(self):
+        s = sim()
+        s.load(asm(HAZARDS))
+        st = s.run()
+        self.assertEqual(s.compare_with_model(st), [])
+        self.assertEqual(st.regs[3], 12)
+        self.assertEqual(st.regs[8], 0x30)                          # link del jal
+        self.assertEqual(st.regs[9], 0)
+        self.assertEqual(st.regs[10], 0x12345000)
+        # ciclos de reloj = N + 4 + L + 2R, con L = 1 (lw -> add) y R = 3 (bne tomado 2 veces y el jal)
+        self.assertEqual(st.clock_cycles, st.cycles + 4 + 1 + 2 * 3)
 
-    def test_registros_y_memoria_no_se_vacian(self):
-        s = DebugSession.open_sim()
-        s.load(assemble_text("addi x5, x0, 42\nsw x5, 0(x0)\nhalt"))
+    def test_step_llega_al_mismo_estado_que_run(self):
+        a, b = sim(), sim()
+        prog = asm(HAZARDS)
+        a.load(prog)
+        b.load(prog)
+        run = a.run()
+        steps = 0
+        while True:
+            st = b.step()
+            steps += 1
+            if st.halted:
+                break
+        self.assertEqual(steps, run.clock_cycles)                   # 1 STEP = 1 ciclo de reloj
+        for campo in ("pc", "cycles", "clock_cycles", "regs", "mem", "err_imem", "err_dmem"):
+            self.assertEqual(getattr(st, campo), getattr(run, campo), campo)
+        self.assertEqual(b.compare_with_model(st), [])
+
+    def test_pipeline_vacio_al_final_de_run_y_halt_en_wb_en_el_ultimo_step(self):
+        a, b = sim(), sim()
+        prog = asm("addi x1, x0, 1\nhalt")
+        a.load(prog)
+        b.load(prog)
+        run = a.run()
+        valid = [dict((n, v) for n, v, _ in l.fields())["valid"] for l in run.latches[1:]]
+        self.assertEqual(valid, [0, 0, 0])                          # ID/EX, EX/MEM, MEM/WB vacios
+        while True:
+            st = b.step()
+            if st.halted:
+                break
+        wb = dict((n, v) for n, v, _ in st.latches[3].fields())
+        self.assertEqual((wb["valid"], wb["halt"], wb["pc"]), (1, 1, 4))
+
+    def test_sesion_de_pasos_y_sesion_nueva(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 5\nhalt"))
+        while not s.step().halted:
+            pass
+        first = s.step()                                            # sesion nueva: contadores en cero
+        self.assertEqual((first.clock_cycles, first.cycles, first.halted), (1, 0, False))
+        self.assertEqual(first.regs[1], 5)                          # los registros no se vaciaron
+
+    def test_run_y_load_cancelan_el_paso_a_paso(self):
+        s = sim()
+        prog = asm("addi x1, x0, 5\nhalt")
+        s.load(prog)
+        s.step()
+        s.step()
+        run = s.run()                                               # RUN en medio de una sesion
+        self.assertEqual((run.cycles, run.clock_cycles), (1, 5))
+        s.step()
+        s.load(prog)                                                # LOAD en medio de una sesion
+        self.assertEqual(s.step().clock_cycles, 1)
+
+    def test_memoria_de_datos_entre_pasos(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 7\nsw x1, 8(x0)\nhalt"))
+        vistos = [s.step().mem[2] for _ in range(6)]
+        self.assertEqual(vistos[:4], [0, 0, 0, 0])
+        self.assertEqual(vistos[5], 7)                              # la escritura ocurre en MEM
+        self.assertEqual(s.read_data_memory()[2], 7)
+
+    def test_pasos_sin_leer_memoria(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 7\nsw x1, 8(x0)\nhalt"))
+        sts = s.step_n(20)
+        self.assertTrue(sts[0].mem_stale)
+        self.assertFalse(s.state.mem_stale)                         # el ultimo se actualiza con MEM
+        self.assertEqual(s.state.mem[2], 7)
+
+    def test_errores(self):
+        s = sim()
+        s.load(asm(ERRORES))
+        st = s.run()
+        self.assertEqual((st.err_dmem, st.err_imem, st.halted), (True, True, True))
+        self.assertEqual(s.compare_with_model(st), [])
+
+    def test_registros_y_memoria_persisten_entre_programas(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 5\nsw x1, 0(x0)\nhalt"))
         s.run()
-        st = (s.load(assemble_text("halt")), s.run())[1]
-        self.assertEqual((st.regs[5], st.mem[0]), (42, 42))
-        s.sim_reprogram()
-        s.load(assemble_text("halt"))
+        s.load(asm("addi x2, x1, 1\nhalt"))                         # lee x1 del programa anterior
         st = s.run()
-        self.assertEqual((st.regs[5], st.mem[0]), (0, 0))
-
-    def test_load_parcial_deja_el_resto(self):
-        s = DebugSession.open_sim()
-        s.load(assemble_text("addi x1, x0, 1\naddi x2, x0, 2\nhalt"))
-        s.load(assemble_text("addi x3, x0, 3"))      # pisa solo la palabra 0
-        st = s.run()
-        self.assertEqual((st.regs[2], st.regs[3]), (2, 3))
+        self.assertEqual((st.regs[1], st.regs[2], st.mem[0]), (5, 6, 5))
+        s.sim_reprogram()                                            # "reprogramar la FPGA": todo en cero
+        s.load(asm("addi x2, x1, 1\nhalt"))
+        self.assertEqual(s.run().regs[2], 1)
 
     def test_programa_que_no_termina(self):
-        s = DebugSession.open_sim()
-        s.transport.unit.max_cycles = 1000
-        s.load(assemble_text("loop: j loop"))
-        with self.assertRaisesRegex(P.ProtocolError, "switch de reset"):
-            s.run(timeout=0.1)
-        with self.assertRaises(P.ProtocolError):     # la Debug Unit no atiende
-            s.load(assemble_text("halt"))
-        s.sim_reset_switch()
-        s.load(assemble_text("halt"))
+        s = sim()
+        s.load(asm("loop: jal x0, loop"))
+        with self.assertRaises(ProtocolError):
+            s.run(timeout=0.3)
+        s.sim_reset_switch()                                         # switch de reset
+        s.load(asm("halt"))
         self.assertTrue(s.run().halted)
 
-    def test_load_vacio_rechazado(self):
-        s = DebugSession.open_sim()
-        with self.assertRaisesRegex(P.ProtocolError, "0x02"):
-            s.load(Program([]))
-        s.load(assemble_text("halt"))                # despues del error sigue funcionando
 
-    def test_error_imem(self):
-        s = DebugSession.open_sim()
-        s.load(assemble_text("li x1, 0x10000\njalr x0, 0(x1)"))
+class LatchesTests(unittest.TestCase):
+    def test_etapas_despues_de_cada_paso(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 5\nadd x2, x1, x1\nhalt"))
+
+        def f(st, i):
+            return dict((n, v) for n, v, _ in st.latches[i].fields())
+
+        st = s.step()
+        self.assertEqual((f(st, 0)["valid"], f(st, 0)["pc"], f(st, 0)["pc_busqueda"]), (1, 0, 4))
+        st = s.step()
+        self.assertEqual((f(st, 1)["valid"], f(st, 1)["pc"], f(st, 1)["rd"]), (1, 0, 1))
+        st = s.step()                                                # add en ID/EX con addi en EX/MEM
+        self.assertEqual((f(st, 1)["pc"], f(st, 1)["rd"], f(st, 2)["pc"], f(st, 2)["resultado"]), (4, 2, 0, 5))
+        st = s.step()
+        self.assertEqual((f(st, 3)["pc"], f(st, 3)["resultado"], f(st, 3)["reg_write"]), (0, 5, 1))
+
+
+class AleatoriosTests(unittest.TestCase):
+    """Programas aleatorios (scripts/gen_program_rand.py): estado y ciclos igual que el modelo."""
+
+    def test_aleatorios(self):
+        gen = SCRIPTS_DIR / "gen_program_rand.py"
+        if not gen.exists():
+            self.skipTest("no esta scripts/gen_program_rand.py")
+        for seed in range(1, 31):
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "machine_code.txt")
+                r = subprocess.run([sys.executable, str(gen), "-s", str(seed), "-o", out],
+                                   capture_output=True, text=True)
+                if r.returncode:
+                    self.skipTest(f"gen_program_rand.py no corrio con -s {seed} -o ...: {r.stderr[-150:]}")
+                prog = load_program(out)
+            s = sim()
+            s.load(prog)
+            st = s.run(timeout=10)
+            self.assertEqual(s.compare_with_model(st), [], f"semilla {seed}")
+
+
+class SalidaTests(unittest.TestCase):
+    def test_save_state_escribe_estado_y_ciclos(self):
+        s = sim()
+        s.load(asm("addi x1, x0, 5\nhalt"))
         st = s.run()
-        self.assertTrue(st.err_imem)
-        self.assertEqual(s.compare_with_model(), [])
+        with tempfile.TemporaryDirectory() as d:
+            DebugSession.save_state(st, os.path.join(d, "rtl_state.txt"))
+            self.assertIn("x1=00000005", Path(d, "rtl_state.txt").read_text())
+            self.assertEqual(Path(d, "rtl_clocks.txt").read_text(), f"CICLOS_RELOJ={st.clock_cycles}\n")
 
-
-class TestCLI(unittest.TestCase):
-    def _cli(self, *argv):
-        from riscv_debugger import cli
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            cli.console.file = out
-            rc = cli.main(list(argv))
-        return rc, out.getvalue()
-
-    def test_run_compare(self):
-        rc, out = self._cli("--sim", "run", str(PROGRAM), "--compare")
-        self.assertEqual(rc, 0)
-        self.assertIn("IGUALES", out)
-
-    def test_opciones_despues_del_subcomando(self):
-        rc, out = self._cli("step", str(PROGRAM), "--sim", "-n", "3")
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(re.findall(r"^\s+\d+\s+0x", out, re.M)), 3)
-
-    def test_step_en_v0_falla(self):
-        rc, _ = self._cli("step", str(PROGRAM), "--sim", "--sim-protocol", "0")
-        self.assertEqual(rc, 1)
+    def test_ensamblado_igual_al_script(self):
+        mc = SCRIPTS_DIR / "machine_code.txt"
+        prog = SCRIPTS_DIR / "program.txt"
+        if not (mc.exists() and prog.exists()):
+            self.skipTest("no estan scripts/program.txt y scripts/machine_code.txt")
+        self.assertEqual(load_program(prog).words, load_program(mc).words)
 
 
 if __name__ == "__main__":

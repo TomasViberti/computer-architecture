@@ -62,7 +62,7 @@ class SerialTransport(Transport):
 class SimTransport(Transport):
     def __init__(self, unit):
         self.unit = unit
-        self.name = f"simulador (protocolo v{unit.version})"
+        self.name = "simulador (pipeline en Python)"
 
     def write(self, data):
         self.unit.receive(data)

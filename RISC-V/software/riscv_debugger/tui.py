@@ -4,7 +4,7 @@
     python tui.py -p /dev/ttyUSB1 programa.s
 
 Teclas (tambien aparecen abajo):
-    l cargar (vuelve a leer el archivo)   r run    s step    a auto-step    c comparar
+    l cargar (vuelve a leer el archivo)   r run    s step (1 ciclo de reloj)    a auto-step    c comparar
     ← → navegar el historial    fin  volver al ultimo estado    m toda la memoria / solo usada
     o abrir otro archivo        w guardar estado    x reset (sim)    p reprogramar (sim)    q salir
 """
@@ -91,8 +91,7 @@ class DebugTUI(App):
         yield Footer()
 
     def on_mount(self):
-        self.sub_title = f"{self.s.name} · Debug Unit v{self.s.info.version} " \
-                         f"({', '.join(self.s.info.cap_names())})"
+        self.sub_title = f"{self.s.name} · Debug Unit ({', '.join(self.s.info.cap_names())})"
         for tid, title in (("prog-pane", "Memoria de programa"), ("regs-pane", "Registros"),
                            ("mem-pane", "Memoria de datos"), ("latch-pane", "Latches intermedios")):
             self.query_one(f"#{tid}").border_title = title
@@ -104,8 +103,6 @@ class DebugTUI(App):
         main = threading.get_ident()
         self.s.log = lambda msg, level="info": (self.log_msg(msg, level) if threading.get_ident() == main
                                                 else self.call_from_thread(self.log_msg, msg, level))
-        if not self.s.can_step:
-            self.log_msg("Esta Debug Unit no soporta STEP: solo modo continuo (r).", "warn")
         self.refresh_views()
         if self.path:
             self.action_load()
@@ -194,7 +191,7 @@ class DebugTUI(App):
         t = self.query_one("#latch", DataTable)
         t.clear()
         if st is None or not st.latches:
-            t.add_row(Text("-", style="dim"), Text("el monociclo no tiene latches", style="dim"), "")
+            t.add_row(Text("-", style="dim"), Text("sin latches en este estado", style="dim"), "")
             return
         before = {l.id: {n: v for n, v, _ in l.fields()} for l in (prev.latches if prev else [])}
         for l in st.latches:
@@ -206,8 +203,8 @@ class DebugTUI(App):
     def _draw_status(self, i, st):
         w = self.query_one("#status", Static)
         if st is None:
-            w.update("Sin estado todavia. [b]l[/b] carga el programa, [b]r[/b] lo ejecuta"
-                     + (", [b]s[/b] da un paso." if self.s.can_step else "."))
+            w.update("Sin estado todavia. [b]l[/b] carga el programa, [b]r[/b] lo ejecuta, "
+                     "[b]s[/b] da un ciclo de reloj.")
             return
         flags = ("[green]HALT[/green]" if st.halted else "[yellow]en ejecucion[/yellow]") \
             + ("  [red]ERROR_IMEM[/red]" if st.err_imem else "") + ("  [red]ERROR_DMEM[/red]" if st.err_dmem else "")
@@ -215,7 +212,7 @@ class DebugTUI(App):
                                                             if self.view is not None else "")
         auto = "  [bold magenta]AUTO[/bold magenta]" if self._auto else ""
         prog = f"  [dim]{self.path}[/dim]" if self.path else ""
-        w.update(f"[b]PC[/b] 0x{st.pc:08x}   [b]CICLOS[/b] {st.cycles}   {flags}   "
+        w.update(f"[b]PC[/b] 0x{st.pc:08x}   [b]INSTR[/b] {st.cycles}   [b]RELOJ[/b] {st.clock_cycles}   {flags}   "
                  f"[dim]({st.origin})[/dim]   {hist}{auto}{prog}")
 
     # ---------------- acciones ----------------
@@ -253,9 +250,6 @@ class DebugTUI(App):
             self.call_from_thread(self._fail, e)
 
     def action_step(self):
-        if not self.s.can_step:
-            self.log_msg("STEP no disponible en esta Debug Unit (v0). Proba con --sim.", "warn")
-            return
         if self._start():
             self._step()
 
@@ -272,11 +266,9 @@ class DebugTUI(App):
     def action_auto(self):
         if self._auto:
             self.stop_auto()
-        elif self.s.can_step:
+        else:
             self._auto = self.set_interval(self.auto_ms / 1000, self._auto_tick)
             self.log_msg(f"auto-step cada {self.auto_ms} ms ('a' para parar)")
-        else:
-            self.log_msg("auto-step necesita STEP", "warn")
         self.refresh_views()
 
     def _auto_tick(self):
@@ -363,13 +355,12 @@ def main(argv=None):
     ap.add_argument("-p", "--port", help="puerto serie. Sin -p: el unico detectado")
     ap.add_argument("-b", "--baud", type=int, default=115200)
     ap.add_argument("--sim", action="store_true", help="usar la Debug Unit simulada")
-    ap.add_argument("--sim-protocol", type=int, choices=(0, 1), default=1)
     ap.add_argument("-t", "--timeout", type=float, default=10.0)
     ap.add_argument("--auto-ms", type=int, default=300, help="periodo del auto-step (ms)")
     a = ap.parse_args(argv)
 
     if a.sim:
-        s = DebugSession.open_sim(version=a.sim_protocol)
+        s = DebugSession.open_sim()
     else:
         port = a.port
         if not port:

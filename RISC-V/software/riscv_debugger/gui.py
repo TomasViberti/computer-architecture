@@ -25,8 +25,7 @@ from .program import ABI_NAMES, AsmError, assemble_text, disassemble, fmt_value,
 from .session import DebugSession
 from .transport import list_serial_ports
 
-SIM_V1 = "Simulador (v1: LOAD, RUN, STEP)"
-SIM_V0 = "Simulador (v0: igual al RTL actual)"
+SIM = "Simulador (pipeline en Python)"
 MONO = ("Consolas", 10) if sys.platform.startswith("win") else ("DejaVu Sans Mono", 10)
 
 C_CHANGED = "#ffd866"
@@ -95,8 +94,7 @@ class DebugGUI:
         if args.program:
             self.open_file(args.program)
         if args.sim or args.port:
-            self.conn_var.set(SIM_V1 if args.sim and args.sim_protocol == 1 else
-                              SIM_V0 if args.sim else args.port)
+            self.conn_var.set(SIM if args.sim else args.port)
             self.connect()
 
     # ======================================================================
@@ -107,7 +105,7 @@ class DebugGUI:
         bar.pack(side=tk.TOP, fill=tk.X)
 
         ttk.Label(bar, text="Conexion:").pack(side=tk.LEFT)
-        self.conn_var = tk.StringVar(value=SIM_V1)
+        self.conn_var = tk.StringVar(value=SIM)
         self.conn_box = ttk.Combobox(bar, textvariable=self.conn_var, width=36)
         self.conn_box.pack(side=tk.LEFT, padx=4)
         self._refresh_ports()
@@ -327,7 +325,7 @@ class DebugGUI:
 
     def _set_enabled(self):
         conn = self.s is not None
-        step = conn and self.s.can_step
+        step = conn and self.s.program is not None
         idle = not self.busy
 
         def en(w, cond):
@@ -350,7 +348,7 @@ class DebugGUI:
     # Conexion
     # ======================================================================
     def _refresh_ports(self):
-        self.conn_box["values"] = [SIM_V1, SIM_V0] + [p for p, _ in list_serial_ports()]
+        self.conn_box["values"] = [SIM] + [p for p, _ in list_serial_ports()]
 
     def toggle_connection(self):
         if self.s:
@@ -367,16 +365,13 @@ class DebugGUI:
             return
 
         def open_():
-            if target in (SIM_V1, SIM_V0):
-                return DebugSession.open_sim(version=1 if target == SIM_V1 else 0, log=self._session_log)
+            if target == SIM:
+                return DebugSession.open_sim(log=self._session_log)
             return DebugSession.open_serial(target, baud, log=self._session_log)
 
         def done(s):
             self.s = s
             self.log(f"✓ conectado a {s.name}", "ok")
-            if not s.can_step:
-                self.log("Esta Debug Unit no soporta STEP: solo modo continuo. "
-                         "El paso a paso llega con el pipeline (o usa el simulador v1).", "warn")
 
         self.log(f"conectando a {target}…")
         self._job(open_, done)
@@ -520,7 +515,7 @@ class DebugGUI:
             self._job(lambda: self.s.run(self.args.timeout))
 
     def step(self):
-        if self.s and self.s.can_step:
+        if self.s:
             self._job(self.s.step)
 
     def step_n(self):
@@ -534,14 +529,16 @@ class DebugGUI:
         self._steps(1_000_000, stop_on_break=True)
 
     def _steps(self, n, stop_on_break):
-        if not (self.s and self.s.can_step):
+        if not self.s:
             return
         self.stop_flag.clear()
         bps = set(self.breakpoints)
 
         def loop():
             for k in range(n):
-                st = self.s.step()
+                # Sin pedir la memoria de datos en cada paso (cada pedido son 1 KB por la UART):
+                # se lee una sola vez, al final
+                st = self.s.step(read_mem=False)
                 if st.halted or self.stop_flag.is_set():
                     break
                 if stop_on_break and st.pc in bps:
@@ -549,6 +546,7 @@ class DebugGUI:
                     break
                 if k % 50 == 49:
                     self.results.put(("refresh",))
+            self.s.refresh_mem()
             return k + 1
 
         self._job(loop, lambda k: self.log(f"{k} paso(s) ejecutados"))
@@ -556,7 +554,7 @@ class DebugGUI:
     def toggle_auto(self):
         if self.auto_job:
             self.stop_auto()
-        elif self.s and self.s.can_step:
+        elif self.s:
             self.log("auto-step: un paso cada intervalo (F8 o Esc para parar)")
             self._auto_first = True
             self._auto_tick()
@@ -734,7 +732,7 @@ class DebugGUI:
         t = self.latch
         t.delete(*t.get_children())
         if st is None or not st.latches:
-            t.insert("", tk.END, text="—", values=("el monociclo no tiene latches (los manda el pipeline)",))
+            t.insert("", tk.END, text="—", values=("sin latches en este estado",))
             return
         before = {l.id: {n: v for n, v, _ in l.fields()} for l in (prev.latches if prev else [])}
         for l in st.latches:
@@ -749,17 +747,17 @@ class DebugGUI:
             self.status.configure(text="Desconectado — elegi la placa (puerto) o el simulador y Conectar")
             self.hist_label.configure(text="")
             return
-        head = f"{self.s.name} · v{self.s.info.version} ({', '.join(self.s.info.cap_names())})"
+        head = f"{self.s.name} · Debug Unit ({', '.join(self.s.info.cap_names())})"
         if st is None:
-            self.status.configure(text=f"{head}   —   sin estado: Cargar y despues Run"
-                                  + (" o Step" if self.s.can_step else ""))
+            self.status.configure(text=f"{head}   —   sin estado: Cargar y despues Run o Step")
             self.hist.configure(to=0)
             self.hist_label.configure(text="")
             return
         flags = ("HALT" if st.halted else "en ejecucion") + ("  ERROR_IMEM" if st.err_imem else "") \
             + ("  ERROR_DMEM" if st.err_dmem else "")
-        self.status.configure(text=f"PC 0x{st.pc:08x}   CICLOS {st.cycles}   {flags}   ({st.origin})"
-                                   f"      {head}")
+        stale = "  (memoria de un paso anterior)" if st.mem_stale else ""
+        self.status.configure(text=f"PC 0x{st.pc:08x}   INSTR {st.cycles}   RELOJ {st.clock_cycles}   "
+                                   f"{flags}   ({st.origin}){stale}      {head}")
         n = len(self.s.history)
         self.hist.configure(to=max(0, n - 1))
         if update_slider:
@@ -773,7 +771,6 @@ def main(argv=None):
     ap.add_argument("-p", "--port", help="conectarse a este puerto al abrir")
     ap.add_argument("-b", "--baud", type=int, default=115200)
     ap.add_argument("--sim", action="store_true", help="conectarse al simulador al abrir")
-    ap.add_argument("--sim-protocol", type=int, choices=(0, 1), default=1)
     ap.add_argument("-t", "--timeout", type=float, default=10.0, help="segundos de espera del estado tras RUN")
     args = ap.parse_args(argv)
     root = tk.Tk()
