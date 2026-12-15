@@ -282,6 +282,14 @@ class Shell(cmd.Cmd):
         st = self.s.state
         show_program(self.s.program, st.pc if st and not st.halted else (None if st else 0))
 
+    def do_clear(self, arg):
+        """clear   Pone en cero x1..x31 y la memoria de datos (corre programas de limpieza; reemplaza el programa cargado)."""
+        self.s.clear_state(self.timeout)
+        self.view = None
+        self.program_path = None
+        console.print("[green]✓[/green] registros x1..x31 y memoria de datos en cero. "
+                      "Hay que volver a cargar el programa ('load').")
+
     # ---- ejecucion ----
     def do_run(self, arg):
         """run   Modo continuo: ejecuta desde PC = 0 hasta el HALT y muestra el estado."""
@@ -437,6 +445,8 @@ def build_parser():
         if name == "step":
             r.add_argument("-n", type=int, default=1000, help="maximo de ciclos de reloj (default: hasta el HALT, 1000)")
 
+    sub.add_parser("clear", parents=[conn], help="pone en cero x1..x31 y la memoria de datos (sin reprogramar la FPGA)")
+
     sh = sub.add_parser("shell", parents=[conn], help="shell interactivo")
     sh.add_argument("program", nargs="?")
     return ap
@@ -472,6 +482,10 @@ def main(argv=None):
             return 0
         if args.cmd == "shell":
             Shell(s, args.program, args.timeout).cmdloop()
+            return 0
+        if args.cmd == "clear":
+            s.clear_state(args.timeout)
+            console.print("[green]✓[/green] registros x1..x31 y memoria de datos en cero")
             return 0
 
         s.load(program)

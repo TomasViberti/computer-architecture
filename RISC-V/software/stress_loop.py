@@ -21,7 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from riscv_debugger import DebugSession, ProtocolError, assemble_text, load_program   # noqa: E402
+from riscv_debugger import DebugSession, ProtocolError, load_program                  # noqa: E402
+from riscv_debugger.clear import build_clear_programs, build_full_clear_programs      # noqa: E402
 from riscv_debugger.legacy import model                                                # noqa: E402
 from riscv_debugger.transport import BYTE_DELAY                                        # noqa: E402
 
@@ -29,8 +30,6 @@ from riscv_debugger.transport import BYTE_DELAY                                 
 VIVADO = r"COMPLETAR: ruta a vivado.bat, por ejemplo C:\Xilinx\Vivado\2023.1\bin\vivado.bat"
 BITSTREAM = r"COMPLETAR: ruta al .bit, por ejemplo ...\project_4\project_4.runs\impl_1\top_xxx.bit"
 # ---------------------------------------------------------------------------------------------
-
-CLEAR_CHUNK = 200       # stores por programa de limpieza (la memoria de programa tiene 256 palabras)
 
 TCL = """open_hw_manager
 connect_hw_server
@@ -58,19 +57,6 @@ def dmem_footprint(program, imem_depth=256, dmem_depth=256):
         if key.startswith("MEM[") and int(val, 16) != 0:
             out.add(int(key[4:-1], 16))
     return out
-
-
-def build_clear_programs(addresses):
-    """Programas que ponen en cero x1..x31 y las palabras de memoria de datos dadas."""
-    addrs = sorted(addresses)
-    chunks = [addrs[i:i + CLEAR_CHUNK] for i in range(0, len(addrs), CLEAR_CHUNK)] or [[]]
-    programs = []
-    for k, chunk in enumerate(chunks):
-        lines = [f"addi x{r}, x0, 0" for r in range(1, 32)] if k == 0 else []
-        lines += [f"sw x0, {a}(x0)" for a in chunk]
-        lines.append("halt")
-        programs.append(assemble_text("\n".join(lines)))
-    return programs
 
 
 def check_vivado(vivado, bit):
@@ -157,7 +143,7 @@ def main(argv=None):
     for _, p in programs:
         foot |= dmem_footprint(p)
     clear_programs = build_clear_programs(foot) if args.reset == "clear" else []
-    full_clear_programs = build_clear_programs({4 * i for i in range(256)}) if args.reset == "clear" else []
+    full_clear_programs = build_full_clear_programs() if args.reset == "clear" else []
     state = {"first": True}
     if args.reset == "vivado" and not args.sim:
         check_vivado(args.vivado, args.bit)

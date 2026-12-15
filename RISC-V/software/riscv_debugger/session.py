@@ -15,6 +15,7 @@ from . import protocol as P
 from .legacy import model
 from .program import Program
 from .sim import SimulatedDebugUnit
+from .clear import build_full_clear_programs
 from .transport import BYTE_DELAY, SerialTransport, SimTransport
 
 MAX_HISTORY = 10_000
@@ -153,6 +154,21 @@ class DebugSession:
         st = self.state
         if st is not None:
             st.mem, st.mem_stale = mem, False
+        return st
+
+    def clear_state(self, timeout=10.0):
+        """Pone en cero x1..x31 y toda la memoria de datos corriendo programas cortos.
+
+        Deja cargado el ultimo programa de limpieza. Verifica con el ultimo estado recibido que
+        quedo todo en cero y devuelve ese estado.
+        """
+        for p in build_full_clear_programs(self.info.dmem_depth):
+            self.load(p)
+            st = self.run(timeout)
+        if any(st.regs[1:]) or any(st.mem):
+            raise P.ProtocolError("la limpieza no dejo todo en cero: "
+                                  f"registros {[r for r in range(1, 32) if st.regs[r]]}, "
+                                  f"memoria {[hex(4 * i) for i, w in enumerate(st.mem) if w][:8]}")
         return st
 
     def step_n(self, n, stop_on_halt=True):
